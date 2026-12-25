@@ -1,0 +1,57 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+from PyInstaller.utils.hooks import collect_data_files
+
+media_datas = []
+media_datas += collect_data_files('imageio_ffmpeg', includes=['binaries/*.exe'])
+media_datas += collect_data_files('yt_dlp_ejs', includes=['yt/solver/*.js'])
+
+a = Analysis(
+    ['main.py'],
+    pathex=[],
+    binaries=[],
+    datas=[
+        ('assets/branding', 'assets/branding'),
+        ('icons', 'icons'), 
+        ('pyside6_fluent_ui', 'pyside6_fluent_ui'),
+        ('browser_extension', 'browser_extension'),
+        *media_datas,
+    ],
+    hiddenimports=['imageio_ffmpeg', 'yt_dlp_ejs', 'requests', 'yt_dlp'],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='ANIMUSVAULT',
+    icon='assets/branding/animusvault.ico',
+    version='version_info.txt',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='ANIMUSVAULT',
+)

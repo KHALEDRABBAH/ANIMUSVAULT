@@ -1,0 +1,372 @@
+"""
+Smart URL classifier and resolver. Tries multiple strategies to turn any URL
+into a direct download link: yt-dlp → HEAD probe → site scrapers → redirect
+chain → Playwright fallback.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import os
+from dataclasses import dataclass, field
+from typing import Optional, List
+from urllib.parse import quote, urljoin, urlparse, unquote
+
+import requests
+from bs4 import BeautifulSoup
+from downloader import _sanitize_filename  # C3: centralized sanitization
+from integrity import redact_url, redact_text_urls
+
+logger = logging.getLogger(__name__)
+
+DIRECT_MIMES = frozenset([
+    "application/octet-stream", "application/zip", "application/x-rar-compressed",
+    "application/vnd.rar", "application/x-7z-compressed", "application/x-bzip2",
+    "application/x-gzip", "application/x-tar", "application/x-iso9660-image",
+    "application/pdf", "application/x-msdos-program",
+    "video/mp4", "video/x-matroska", "video/webm", "video/x-msvideo",
+    "audio/mpeg", "audio/ogg", "audio/flac", "audio/x-wav",
+])
+
+SESSION_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+@dataclass
+class ResolvedLink:
+    original_url: str
+    direct_url: str
+    filename: str = "download"
+    size: int = 0
+    engine: str = "unknown"
+    needs_browser: bool = False
+    is_playlist: bool = False
+    playlist_items: List["ResolvedLink"] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+
+
+import cloudscraper
+from site_handlers import SITE_HANDLERS, SESSION_HEADERS
+
+BROWSER_REQUIRED_DOMAINS = [
+    "datanodes.to", "1fichier.com", "uploadhaven.com",
+    "mixdrop.ag", "mixdrop.co", "mixdrop.to",
+    "streamtape.com", "doodstream.com", "dood.to",
+    "mega.nz",
+]
+
+class LinkResolver:
+    def __init__(self, headers: Optional[dict] = None) -> None:
+        self._session = cloudscraper.create_scraper()
+        self._session.headers.update(SESSION_HEADERS)
+        self._media_headers = {
+            key: value for key, value in (headers or {}).items()
+            if isinstance(key, str) and isinstance(value, str)
+            and key.lower() in {"user-agent", "referer", "cookie"}
+        }
+
+    def resolve(self, url: str) -> ResolvedLink:
+        """Attempt to resolve the URL and determine the best download strategy."""
+        original_url = url
+        
+        # Check for torrents
+        if url.startswith("magnet:"):
+            logger.info("[RESOLVER] Magnet link detected: %s", redact_url(url))
+            return ResolvedLink(url, url, filename="Magnet Download", engine="aria2")
+            
+        if url.lower().endswith(".torrent"):
+            filename = os.path.basename(url[8:] if url.startswith("file:///") else url)
+            logger.info("[RESOLVER] Torrent file detected: %s", filename)
+            return ResolvedLink(url, url, filename=filename, engine="aria2")
+
+        # 1) Check if yt-dlp supports it (e.g., YouTube, Vimeo, etc.)
+        yt_res = self._try_ytdlp(url)
+        if yt_res:
+            return yt_res
+
+        result = self._try_direct(url)
+        if result:
+            return result
+
+        result = self._try_site_handlers(url)
+        if result:
+            return result
+
+        result = self._try_redirect_chain(url)
+        if result:
+            return result
+
+        if self._needs_browser(url):
+            return ResolvedLink(
+                original_url=url, direct_url=url,
+                filename=self._guess_filename(url),
+                engine="playwright", needs_browser=True,
+            )
+
+        return ResolvedLink(
+            original_url=url, direct_url=url,
+            filename=self._guess_filename(url),
+            engine="playwright-fallback", needs_browser=True,
+        )
+
+    def _try_ytdlp(self, url: str) -> Optional[ResolvedLink]:
+        original_spotify_url = None
+        if "spotify.com/track/" in url:
+            try:
+                logger.info("[RESOLVER] Intercepting Spotify track URL: %s", redact_url(url))
+                resp = requests.get(url, headers={'User-Agent': 'facebookexternalhit/1.1'}, timeout=10)
+                soup = BeautifulSoup(resp.text, "html.parser")
+                title = soup.title.text if soup.title else ""
+                if title:
+                    clean_title = title.split("| Spotify")[0].strip()
+                    original_spotify_url = url
+                    url = f"ytsearch1:{clean_title} audio"
+                    logger.info("[RESOLVER] Converted Spotify URL to a search query")
+            except Exception as e:
+                logger.warning("[RESOLVER] Failed to extract Spotify track metadata: %s",
+                               redact_text_urls(str(e)))
+
+        try:
+            import yt_dlp
+        except ImportError:
+            return None
+
+        ydl_opts = {
+            "quiet": True, "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+        }
+        if self._media_headers:
+            ydl_opts["http_headers"] = self._media_headers
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if not info:
+                    return None
+
+                if info.get("_type") == "playlist":
+                    entries = list(info.get("entries") or [])
+                    if not entries:
+                        return None
+                        
+                    # Flatten single-item search results to avoid playlist prompt
+                    if len(entries) == 1 and url.startswith("ytsearch"):
+                        e = entries[0]
+                        title = e.get("title", "audio")
+                        return ResolvedLink(
+                            original_url=original_spotify_url or url,
+                            direct_url=e.get("url") or e.get("webpage_url") or url,
+                            filename=self._sanitize(title) + ".mp4",
+                            engine="yt-dlp",
+                            metadata={
+                                "title": title,
+                                "duration": e.get("duration"),
+                                "id": e.get("id"),
+                            },
+                        )
+
+                    items = []
+                    playlist_host = (urlparse(url).hostname or "").lower()
+                    is_youtube_playlist = playlist_host in {
+                        "youtube.com", "www.youtube.com", "m.youtube.com",
+                        "music.youtube.com", "youtu.be", "www.youtu.be",
+                    }
+                    for fallback_index, e in enumerate(entries, start=1):
+                        if e:
+                            raw_index = e.get("playlist_index")
+                            try:
+                                playlist_index = int(raw_index) if raw_index is not None else fallback_index
+                            except (TypeError, ValueError):
+                                playlist_index = fallback_index
+                            if playlist_index < 1:
+                                playlist_index = fallback_index
+
+                            entry_id = str(e.get("id") or "").strip()
+                            candidate = e.get("webpage_url") or e.get("url") or ""
+                            if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+                                entry_url = candidate
+                            elif is_youtube_playlist:
+                                video_id = entry_id or (str(candidate).strip() if candidate else "")
+                                entry_url = (
+                                    f"https://www.youtube.com/watch?v={quote(video_id, safe='')}"
+                                    if video_id else url
+                                )
+                            elif candidate:
+                                entry_url = urljoin(url, str(candidate))
+                            else:
+                                entry_url = url
+
+                            title = e.get("title") or f"Video {playlist_index}"
+                            items.append(ResolvedLink(
+                                original_url=entry_url,
+                                direct_url=entry_url,
+                                filename=self._sanitize(title) + ".mp4",
+                                engine="yt-dlp",
+                                metadata={
+                                    "title": title,
+                                    "playlist_index": playlist_index,
+                                    "duration": e.get("duration"),
+                                    "id": entry_id,
+                                    "webpage_url": entry_url,
+                                },
+                            ))
+                    return ResolvedLink(
+                        original_url=original_spotify_url or url, direct_url=url,
+                        filename=info.get("title", "playlist"),
+                        engine="yt-dlp", is_playlist=True,
+                        playlist_items=items,
+                        metadata={
+                            "title": info.get("title"),
+                            "count": len(items),
+                            "id": info.get("id"),
+                        },
+                    )
+
+                title = info.get("title", "video")
+                ext = info.get("ext", "mp4")
+                return ResolvedLink(
+                    original_url=original_spotify_url or url,
+                    direct_url=info.get("url") or url,
+                    filename=self._sanitize(title) + f".{ext}",
+                    size=info.get("filesize") or info.get("filesize_approx") or 0,
+                    engine="yt-dlp",
+                    metadata={
+                        "title": title,
+                        "duration": info.get("duration"),
+                        "channel": info.get("channel") or info.get("uploader"),
+                        "thumbnail": info.get("thumbnail"),
+                        "formats": [
+                            {
+                                "format_id": f.get("format_id"),
+                                "ext": f.get("ext"),
+                                "width": f.get("width"),
+                                "height": f.get("height"),
+                                "resolution": f.get("resolution"),
+                                "fps": f.get("fps"),
+                                "filesize": f.get("filesize"),
+                                "filesize_approx": f.get("filesize_approx"),
+                                "format_note": f.get("format_note"),
+                                "vcodec": f.get("vcodec"),
+                                "acodec": f.get("acodec"),
+                                "tbr": f.get("tbr"),
+                                "abr": f.get("abr"),
+                                "dynamic_range": f.get("dynamic_range"),
+                            }
+                            for f in (info.get("formats") or [])[:120]
+                        ],
+                    },
+                )
+        except Exception as e:
+            logger.debug("[RESOLVER] yt-dlp failed for %s: %s",
+                         redact_url(url), redact_text_urls(str(e)))
+        return None
+
+    def _try_direct(self, url: str) -> Optional[ResolvedLink]:
+        try:
+            resp = self._session.head(url, allow_redirects=True, timeout=10)
+            ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            cd = resp.headers.get("content-disposition", "")
+            cl = resp.headers.get("content-length")
+
+            is_binary = any(ct.startswith(m) for m in DIRECT_MIMES)
+            is_attach = "attachment" in cd
+
+            if is_binary or is_attach:
+                fname = self._parse_cd(cd) or self._guess_filename(str(resp.url))
+                return ResolvedLink(
+                    original_url=url, direct_url=str(resp.url),
+                    filename=fname, size=int(cl) if cl else 0,
+                    engine="requests",
+                )
+        except Exception as e:
+            logger.debug("[RESOLVER] HEAD probe failed for %s: %s",
+                         redact_url(url), redact_text_urls(str(e)))
+        return None
+
+    def _try_site_handlers(self, url: str) -> Optional[ResolvedLink]:
+        for handler in SITE_HANDLERS:
+            if handler.matches(url):
+                logger.info("[RESOLVER] Trying %s handler", handler.__class__.__name__)
+                direct = handler.extract(url, self._session)
+                if direct:
+                    fname = self._guess_filename(direct)
+                    size = self._probe_size(direct)
+                    return ResolvedLink(
+                        original_url=url, direct_url=direct,
+                        filename=fname, size=size, engine="scraper",
+                    )
+                logger.info("[RESOLVER] %s handler failed, escalating", handler.__class__.__name__)
+                return ResolvedLink(
+                    original_url=url, direct_url=url,
+                    filename=self._guess_filename(url),
+                    engine="playwright", needs_browser=True,
+                )
+        return None
+
+    def _try_redirect_chain(self, url: str) -> Optional[ResolvedLink]:
+        try:
+            resp = self._session.get(url, stream=True, allow_redirects=True, timeout=15)
+            final = str(resp.url)
+            ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            cd = resp.headers.get("content-disposition", "")
+            resp.close()
+
+            is_binary = any(ct.startswith(m) for m in DIRECT_MIMES)
+            if is_binary or "attachment" in cd:
+                fname = self._parse_cd(cd) or self._guess_filename(final)
+                cl = resp.headers.get("content-length")
+                return ResolvedLink(
+                    original_url=url, direct_url=final,
+                    filename=fname, size=int(cl) if cl else 0,
+                    engine="redirect",
+                )
+        except Exception as e:
+            logger.debug("[RESOLVER] Redirect chain failed for %s: %s",
+                         redact_url(url), redact_text_urls(str(e)))
+        return None
+
+    def _needs_browser(self, url: str) -> bool:
+        host = urlparse(url).hostname or ""
+        return any(d in host for d in BROWSER_REQUIRED_DOMAINS)
+
+    def _probe_size(self, url: str) -> int:
+        try:
+            resp = self._session.head(url, allow_redirects=True, timeout=10)
+            cl = resp.headers.get("content-length")
+            return int(cl) if cl else 0
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _guess_filename(url: str) -> str:
+        path = urlparse(url).path
+        name = unquote(path.rsplit("/", 1)[-1]) if "/" in path else ""
+        return _sanitize_filename(name)  # C3: full sanitization
+
+    @staticmethod
+    def _sanitize(name: str) -> str:
+        return _sanitize_filename(name)  # C3: full sanitization
+
+    @staticmethod
+    def _parse_cd(header: str) -> Optional[str]:
+        if not header:
+            return None
+        raw_name = None
+        for part in header.split(";"):
+            part = part.strip()
+            if part.lower().startswith("filename*="):
+                raw = part.split("=", 1)[1]
+                name = raw.split("''", 1)[1] if "''" in raw else raw
+                raw_name = unquote(name.strip().strip('"'))
+                break
+            if part.lower().startswith("filename="):
+                raw_name = unquote(part.split("=", 1)[1].strip().strip('"'))
+                break
+        if raw_name:
+            return _sanitize_filename(raw_name)  # C3: full sanitization
+        return None

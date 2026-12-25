@@ -1,0 +1,13 @@
+PySide6
+requests
+cloudscraper
+beautifulsoup4
+playwright
+websockets
+yt-dlp
+yt-dlp-ejs
+imageio-ffmpeg
+psutil
+
+# Dev/test only (not needed at runtime)
+# pytest

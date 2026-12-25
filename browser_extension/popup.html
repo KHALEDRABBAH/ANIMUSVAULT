@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ANIMUSVAULT Browser Bridge</title>
+    <style>
+        :root { color-scheme: dark; font-family: "Segoe UI", Tahoma, sans-serif; }
+        * { box-sizing: border-box; }
+        body { width: 350px; margin: 0; padding: 18px; color: #f3f2ef; background: #111216; }
+        .brand { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid #303137; }
+        .brand img { width: 42px; height: 42px; }
+        h1 { margin: 0; font-size: 14px; letter-spacing: 1.6px; }
+        .tagline { margin-top: 4px; color: #9999a1; font-size: 9px; letter-spacing: 1.35px; }
+        .intro { margin: 15px 0; color: #c4c3c1; font-size: 12px; line-height: 1.5; }
+        label { display: block; margin-bottom: 7px; color: #e6e4e0; font-size: 11px; font-weight: 650; }
+        input[type="text"], input[type="password"] {
+            display: block; width: 100%; height: 38px; padding: 0 11px; margin: 0 0 12px;
+            border: 1px solid #3b3c42; border-radius: 7px; outline: none; color: #f3f2ef;
+            background: #191a1e; font: 12px "Segoe UI", sans-serif;
+        }
+        input[type="text"]:focus, input[type="password"]:focus { border-color: #c83a46; box-shadow: 0 0 0 2px rgba(200,58,70,.16); }
+        .hint { margin: -5px 0 14px; color: #85858e; font-size: 10px; line-height: 1.45; }
+        .toggle { display: flex; align-items: center; gap: 9px; padding: 11px 0 14px; color: #d1d0ce; font-size: 11px; }
+        .toggle input { accent-color: #bd2734; width: 15px; height: 15px; margin: 0; }
+        .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+        button { height: 36px; border-radius: 7px; cursor: pointer; font: 600 11px "Segoe UI", sans-serif; }
+        #saveBtn { border: 1px solid #d34550; color: #fff; background: linear-gradient(135deg, #c32c39, #981b27); }
+        #saveBtn:hover { background: linear-gradient(135deg, #d23a47, #a82430); }
+        #testBtn { border: 1px solid #42434b; color: #e8e7e4; background: #202126; }
+        #testBtn:hover { border-color: #666771; background: #292a30; }
+        #shareSessionBtn { width: 100%; margin-top: 9px; border: 1px solid #3a6e56; color: #d9f5e3; background: #18241f; }
+        #shareSessionBtn:hover { border-color: #58a77a; background: #203229; }
+        button:disabled { cursor: wait; opacity: .65; }
+        #status { min-height: 17px; margin-top: 12px; color: #a6a5ad; text-align: center; font-size: 11px; line-height: 1.45; }
+        #status[data-state="success"] { color: #65cf91; }
+        #status[data-state="error"] { color: #ef7379; }
+    </style>
+</head>
+<body>
+    <div class="brand">
+        <img src="icons/icon48.png" alt="">
+        <div><h1>ANIMUSVAULT</h1><div class="tagline">BROWSER BRIDGE</div></div>
+    </div>
+
+    <p class="intro">Send Chrome downloads to ANIMUSVAULT, or use the download button shown on YouTube videos.</p>
+
+    <label for="token">Bridge token</label>
+    <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="Paste the token from app Settings">
+    <p class="hint">In ANIMUSVAULT, open Settings → Browser Bridge, then copy the token here.</p>
+
+    <label class="toggle" for="enableInterception">
+        <input type="checkbox" id="enableInterception" checked>
+        <span>Route Chrome downloads to ANIMUSVAULT</span>
+    </label>
+
+    <div class="actions">
+        <button id="testBtn" type="button">Test connection</button>
+        <button id="saveBtn" type="button">Save settings</button>
+    </div>
+    <button id="shareSessionBtn" type="button">Send current SharePoint session</button>
+    <p class="hint">After signing in to a recording in your default browser, click this to let ANIMUSVAULT use that session for the download.</p>
+    <div id="status" role="status" aria-live="polite"></div>
+
+    <script src="popup.js"></script>
+</body>
+</html>

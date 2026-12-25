@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# PyInstaller build outputs
+build/
+dist/
+
+# Runtime data, SQLite databases, logs & secrets
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+logs/
+*.log
+.bridge_info
+.assacalimi.lock
+credentials.bin
+sessions.bin
+.env
+.env.*
+
+# Downloaded external binaries (aria2_engine.py auto-fetches & verifies SHA-256)
+bin/*.exe
+bin/*.zip
+
+# Local workspace agent skills & scratch outputs
+Skills/
+test_downloads/
+test_profile/
+page3.html
+final_page.html
+datanodes_step2.html
+fix_encoding.py
+gui_fluent_fixed.py
+screenshot_fluent.png
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

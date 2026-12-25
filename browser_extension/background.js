@@ -1,0 +1,287 @@
+const BRIDGE_PORTS = Array.from({ length: 12 }, (_, index) => 9898 + index);
+const MESSAGE_TIMEOUT_MS = 900;
+
+function readSettings() {
+    return new Promise((resolve) => {
+        chrome.storage.local.get(["udmToken", "interceptionEnabled"], (settings) => {
+            resolve({
+                token: typeof settings.udmToken === "string" ? settings.udmToken.trim() : "",
+                interceptionEnabled: settings.interceptionEnabled !== false,
+            });
+        });
+    });
+}
+
+function connectToPort(port, payload) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let opened = false;
+        const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+        const timer = setTimeout(() => finish(new Error("Connection timed out.")), MESSAGE_TIMEOUT_MS);
+
+        function finish(error, response) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { socket.close(); } catch (_) { /* The socket may already be closed. */ }
+            if (error) reject(error);
+            else resolve(response);
+        }
+
+        socket.onopen = () => {
+            opened = true;
+            try {
+                socket.send(JSON.stringify(payload));
+            } catch (error) {
+                finish(error);
+            }
+        };
+        socket.onmessage = (event) => {
+            let response;
+            try {
+                response = JSON.parse(event.data);
+            } catch (_) {
+                finish(new Error("The app returned an invalid response."));
+                return;
+            }
+            if (response.status === "ok") finish(null, response);
+            else finish(new Error(response.message || "The app rejected the request."));
+        };
+        socket.onerror = () => finish(new Error(opened
+            ? "The app connection failed."
+            : "ANIMUSVAULT is not running or its bridge is unavailable."));
+        socket.onclose = () => {
+            if (!settled) finish(new Error("The app closed the connection before replying."));
+        };
+    });
+}
+
+async function sendToApp(payload, token) {
+    if (!token) throw new Error("Paste the bridge token from ANIMUSVAULT Settings first.");
+
+    let lastError = null;
+    for (const port of BRIDGE_PORTS) {
+        try {
+            return await connectToPort(port, { ...payload, token });
+        } catch (error) {
+            lastError = error;
+            // An explicit app response means we reached the bridge; trying other
+            // ports cannot fix a bad token or a rejected message.
+            if (/invalid auth token|unsupported message type|invalid request|oversized/i.test(error.message)) {
+                throw error;
+            }
+        }
+    }
+    throw new Error(lastError?.message || "ANIMUSVAULT bridge could not be reached.");
+}
+
+function cookieHeaderFor(url) {
+    return new Promise((resolve) => {
+        chrome.cookies.getAll({ url }, (cookies) => {
+            if (chrome.runtime.lastError || !Array.isArray(cookies)) {
+                resolve("");
+                return;
+            }
+            resolve(cookies.map(({ name, value }) => `${name}=${value}`).join("; "));
+        });
+    });
+}
+
+function chromeDownloadAction(action, downloadId) {
+    return new Promise((resolve, reject) => {
+        action(downloadId, (result) => {
+            const error = chrome.runtime.lastError;
+            if (error) reject(new Error(error.message));
+            else resolve(result);
+        });
+    });
+}
+
+function notify(title, message, isError = false) {
+    if (!chrome.notifications) return;
+    chrome.notifications.create({
+        type: "basic",
+        iconUrl: "icons/icon128.png",
+        title,
+        message,
+        priority: isError ? 1 : 0,
+    }, () => void chrome.runtime.lastError);
+}
+
+function isHttpUrl(value) {
+    try {
+        const url = new URL(value);
+        return url.protocol === "http:" || url.protocol === "https:";
+    } catch (_) {
+        return false;
+    }
+}
+
+function isYouTubeUrl(value) {
+    try {
+        const url = new URL(value);
+        const host = url.hostname.toLowerCase();
+        return ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"].includes(host)
+            && (/^\/watch$/.test(url.pathname) && url.searchParams.has("v")
+                || /^\/(shorts|live|embed)\/[^/]+/.test(url.pathname));
+    } catch (_) {
+        return false;
+    }
+}
+
+function isSharePointStreamUrl(value) {
+    try {
+        const url = new URL(value);
+        return url.protocol === "https:"
+            && url.hostname.toLowerCase().endsWith(".sharepoint.com")
+            && url.pathname.toLowerCase().endsWith("/_layouts/15/stream.aspx");
+    } catch (_) {
+        return false;
+    }
+}
+
+async function routeSharePointSession() {
+    const settings = await readSettings();
+    if (!settings.token) throw new Error("Save the bridge token from ANIMUSVAULT Settings first.");
+
+    const tabs = await new Promise((resolve) => {
+        chrome.tabs.query({ active: true, currentWindow: true }, resolve);
+    });
+    const tab = Array.isArray(tabs) ? tabs[0] : null;
+    const url = typeof tab?.url === "string" ? tab.url : "";
+    if (!isSharePointStreamUrl(url)) {
+        throw new Error("Open the SharePoint recording page in this tab first.");
+    }
+
+    const cookies = await cookieHeaderFor(url);
+    if (!cookies) throw new Error("No SharePoint sign-in cookies were found for this page.");
+
+    return sendToApp({
+        type: "sharepoint-session",
+        url,
+        cookies,
+        referer: url,
+        userAgent: typeof navigator?.userAgent === "string" ? navigator.userAgent : "",
+    }, settings.token);
+}
+
+async function routeYouTubeVideo(request, sender) {
+    const settings = await readSettings();
+    const url = typeof request.url === "string" ? request.url : "";
+    if (!isYouTubeUrl(url)) throw new Error("Open a YouTube video before using this button.");
+    if (!settings.token) throw new Error("Paste the bridge token from ANIMUSVAULT Settings in the extension.");
+
+    const cookies = await cookieHeaderFor(url);
+    return sendToApp({
+        type: "youtube",
+        url,
+        cookies,
+        referer: typeof request.referer === "string" ? request.referer : (sender.tab?.url || url),
+        userAgent: typeof request.userAgent === "string" ? request.userAgent : "",
+        source: "youtube-page-button",
+    }, settings.token);
+}
+
+async function testConnection(token) {
+    return sendToApp({ type: "ping" }, typeof token === "string" ? token.trim() : "");
+}
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request?.type === "ANIMUSVAULT_TEST_CONNECTION") {
+        testConnection(request.token).then(
+            (result) => sendResponse({ ok: true, message: result.message || "Connected to ANIMUSVAULT." }),
+            (error) => sendResponse({ ok: false, message: error.message }),
+        );
+        return true;
+    }
+
+    if (request?.type === "ANIMUSVAULT_YOUTUBE_DOWNLOAD") {
+        routeYouTubeVideo(request, sender).then(
+            () => sendResponse({ ok: true, message: "Video added to ANIMUSVAULT." }),
+            (error) => sendResponse({ ok: false, message: error.message }),
+        );
+        return true;
+    }
+
+    if (request?.type === "ANIMUSVAULT_SHAREPOINT_SESSION") {
+        // Reply immediately so the popup's short-lived runtime message channel
+        // cannot close while we inspect cookies and contact the desktop bridge.
+        sendResponse({ ok: true, pending: true, message: "Sending the SharePoint session…" });
+        routeSharePointSession().then(
+            (result) => reportSharePointSessionResult(true,
+                result.message || "SharePoint session sent to ANIMUSVAULT."),
+            (error) => reportSharePointSessionResult(false,
+                error?.message || "Could not send the SharePoint session."),
+        );
+        return false;
+    }
+    return false;
+});
+
+function reportSharePointSessionResult(ok, message) {
+    const result = {
+        type: "ANIMUSVAULT_SHAREPOINT_SESSION_RESULT",
+        ok: Boolean(ok),
+        message: String(message || ""),
+    };
+    try {
+        chrome.runtime.sendMessage(result, () => void chrome.runtime.lastError);
+    } catch (_) {
+        // The popup may have closed; a notification still reports completion.
+    }
+    notify("ANIMUSVAULT", result.message, !result.ok);
+}
+
+const processingDownloads = new Set();
+
+chrome.downloads.onCreated.addListener(async (downloadItem) => {
+    if (!downloadItem || !isHttpUrl(downloadItem.url) || processingDownloads.has(downloadItem.id)) return;
+
+    const settings = await readSettings();
+    if (!settings.interceptionEnabled || !settings.token) return;
+
+    processingDownloads.add(downloadItem.id);
+    let paused = false;
+    try {
+        // Pause first so Chrome does not finish a large file while the local app
+        // is being contacted. If the bridge is down, resume the original item.
+        await chromeDownloadAction(chrome.downloads.pause.bind(chrome.downloads), downloadItem.id);
+        paused = true;
+
+        const url = downloadItem.finalUrl || downloadItem.url;
+        const cookies = await cookieHeaderFor(url);
+        await sendToApp({
+            type: "download",
+            url,
+            filename: downloadItem.filename || "",
+            mimeType: downloadItem.mime || "",
+            totalBytes: Number.isSafeInteger(downloadItem.totalBytes) && downloadItem.totalBytes > 0
+                ? downloadItem.totalBytes : 0,
+            cookies,
+            referer: downloadItem.referrer || "",
+            userAgent: navigator.userAgent,
+            source: "chrome-download",
+        }, settings.token);
+
+        try {
+            await chromeDownloadAction(chrome.downloads.cancel.bind(chrome.downloads), downloadItem.id);
+            chrome.downloads.erase({ id: downloadItem.id }, () => void chrome.runtime.lastError);
+            paused = false;
+            notify("ANIMUSVAULT", "تمت إضافة التنزيل إلى البرنامج.");
+        } catch (error) {
+            // The handoff was acknowledged. If Chrome could not cancel its copy,
+            // resume it rather than leaving the browser's download stuck.
+            try { await chromeDownloadAction(chrome.downloads.resume.bind(chrome.downloads), downloadItem.id); } catch (_) { /* Already complete or removed. */ }
+            paused = false;
+            notify("ANIMUSVAULT", "وصل الرابط للبرنامج، لكن Chrome أكمل نسخته أيضًا.", true);
+        }
+    } catch (error) {
+        if (paused) {
+            try { await chromeDownloadAction(chrome.downloads.resume.bind(chrome.downloads), downloadItem.id); } catch (_) { /* The item may already be complete. */ }
+        }
+        notify("ANIMUSVAULT", `تعذر تمرير التنزيل؛ سيكمل Chrome التحميل. ${error.message}`, true);
+        console.warn("ANIMUSVAULT browser handoff failed:", error.message);
+    } finally {
+        processingDownloads.delete(downloadItem.id);
+    }
+});
