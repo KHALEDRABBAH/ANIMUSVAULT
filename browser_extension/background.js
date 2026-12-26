@@ -1,5 +1,8 @@
 const BRIDGE_PORTS = Array.from({ length: 12 }, (_, index) => 9898 + index);
 const MESSAGE_TIMEOUT_MS = 900;
+const NATIVE_HOST_NAME = "com.animusvault.downloader";
+const MAX_SNIFFED_PER_TAB = 20;
+const tabMedia = new Map(); // tabId -> Map<url, {url, kind, label, size}>
 
 function readSettings() {
     return new Promise((resolve) => {
@@ -56,23 +59,46 @@ function connectToPort(port, payload) {
     });
 }
 
-async function sendToApp(payload, token) {
-    if (!token) throw new Error("Paste the bridge token from ANIMUSVAULT Settings first.");
+function sendViaNativeHost(payload) {
+    return new Promise((resolve, reject) => {
+        if (!chrome.runtime?.sendNativeMessage) {
+            reject(new Error("Native messaging unavailable."));
+            return;
+        }
+        chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (response) => {
+            const err = chrome.runtime.lastError;
+            if (err) {
+                reject(new Error(err.message));
+                return;
+            }
+            if (response && response.status === "ok") resolve(response);
+            else reject(new Error(response?.message || "Native host rejected the request."));
+        });
+    });
+}
 
+async function sendToApp(payload, token) {
     let lastError = null;
-    for (const port of BRIDGE_PORTS) {
-        try {
-            return await connectToPort(port, { ...payload, token });
-        } catch (error) {
-            lastError = error;
-            // An explicit app response means we reached the bridge; trying other
-            // ports cannot fix a bad token or a rejected message.
-            if (/invalid auth token|unsupported message type|invalid request|oversized/i.test(error.message)) {
-                throw error;
+    if (token) {
+        for (const port of BRIDGE_PORTS) {
+            try {
+                return await connectToPort(port, { ...payload, token });
+            } catch (error) {
+                lastError = error;
+                if (/invalid auth token|unsupported message type|invalid request|oversized/i.test(error.message)) {
+                    throw error;
+                }
             }
         }
     }
-    throw new Error(lastError?.message || "ANIMUSVAULT bridge could not be reached.");
+    // Auto-fallback to Chrome Native Messaging so ANIMUSVAULT can launch automatically
+    // even when closed or before a manual bridge token is pasted.
+    try {
+        return await sendViaNativeHost(payload);
+    } catch (_) {
+        if (!token) throw new Error("Paste the bridge token from ANIMUSVAULT Settings (or register Native Host).");
+        throw new Error(lastError?.message || "ANIMUSVAULT bridge could not be reached.");
+    }
 }
 
 function cookieHeaderFor(url) {
@@ -312,6 +338,34 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
+    if (request?.type === "ANIMUSVAULT_GET_TAB_MEDIA") {
+        const targetTabId = typeof request.tabId === "number" ? request.tabId : sender.tab?.id;
+        const map = typeof targetTabId === "number" ? tabMedia.get(targetTabId) : null;
+        sendResponse({ ok: true, items: map ? Array.from(map.values()) : [] });
+        return false;
+    }
+
+    if (request?.type === "ANIMUSVAULT_DOWNLOAD_SNIFFED") {
+        (async () => {
+            const settings = await readSettings();
+            const targetUrl = typeof request.url === "string" ? request.url : "";
+            if (!isHttpUrl(targetUrl)) throw new Error("Invalid media URL.");
+            const cookies = await cookieHeaderFor(targetUrl);
+            return sendToApp({
+                type: "link",
+                url: targetUrl,
+                cookies,
+                referer: typeof request.referer === "string" ? request.referer : (sender.tab?.url || ""),
+                userAgent: typeof navigator?.userAgent === "string" ? navigator.userAgent : "",
+                source: "media-sniffer",
+            }, settings.token);
+        })().then(
+            (result) => sendResponse({ ok: true, message: result.message || "Media queued in ANIMUSVAULT." }),
+            (error) => sendResponse({ ok: false, message: error.message }),
+        );
+        return true;
+    }
+
     if (request?.type === "ANIMUSVAULT_SEND_ACTIVE_PAGE") {
         routeActivePage().then(
             (result) => sendResponse({ ok: true, message: result.message || "Page sent to ANIMUSVAULT." }),
@@ -408,5 +462,81 @@ chrome.downloads.onCreated.addListener(async (downloadItem) => {
         console.warn("ANIMUSVAULT browser handoff failed:", error.message);
     } finally {
         processingDownloads.delete(downloadItem.id);
+    }
+});
+
+// ----------------------------------------------------------------------
+// IDM-Style Universal Media Sniffer (HLS / DASH / MP4 / WebM / Audio)
+// ----------------------------------------------------------------------
+function classifySniffedMedia(url, contentType, contentLength) {
+    if (!isHttpUrl(url)) return null;
+    const lowUrl = url.toLowerCase();
+    // Skip tiny HLS/DASH chunk segments so only master/playlist/full media appear
+    if (/\.(ts|m4s|vtt|srt|jpg|jpeg|png|gif|webp|css|js)(\?|$)/i.test(lowUrl)) return null;
+    const ct = (contentType || "").split(";")[0].trim().toLowerCase();
+    const isManifest = ct.includes("mpegurl") || ct.includes("dash+xml")
+        || /\.m3u8(\?|$)/i.test(lowUrl) || /\.mpd(\?|$)/i.test(lowUrl);
+    const isVideo = ct.startsWith("video/") || /\.(mp4|webm|mkv|mov)(\?|$)/i.test(lowUrl);
+    const isAudio = ct.startsWith("audio/") || /\.(mp3|m4a|flac|ogg|opus)(\?|$)/i.test(lowUrl);
+    if (!isManifest && !isVideo && !isAudio) return null;
+    if (!isManifest && contentLength > 0 && contentLength < 64 * 1024) return null;
+
+    let label = "";
+    try {
+        const parsed = new URL(url);
+        const tail = decodeURIComponent(parsed.pathname.split("/").pop() || "");
+        label = tail || parsed.hostname;
+    } catch (_) {
+        label = url.slice(0, 60);
+    }
+    const sizeText = contentLength > 0 ? ` · ${(contentLength / (1024 * 1024)).toFixed(1)} MB` : "";
+    const kind = isManifest ? (lowUrl.includes(".mpd") || ct.includes("dash") ? "DASH" : "HLS")
+        : (isVideo ? "VIDEO" : "AUDIO");
+    return { url, kind, label: `${label}${sizeText}`, size: contentLength };
+}
+
+function updateTabBadge(tabId, count) {
+    if (!chrome.action?.setBadgeText) return;
+    chrome.action.setBadgeText({ tabId, text: count > 0 ? String(count) : "" }, () => void chrome.runtime.lastError);
+    if (count > 0 && chrome.action.setBadgeBackgroundColor) {
+        chrome.action.setBadgeBackgroundColor({ tabId, color: "#A51F2C" }, () => void chrome.runtime.lastError);
+    }
+}
+
+if (chrome.webRequest?.onHeadersReceived) {
+    chrome.webRequest.onHeadersReceived.addListener((details) => {
+        if (details.tabId < 0 || details.statusCode >= 400) return;
+        let ct = "";
+        let cl = 0;
+        for (const hdr of (details.responseHeaders || [])) {
+            const name = (hdr.name || "").toLowerCase();
+            if (name === "content-type") ct = hdr.value || "";
+            else if (name === "content-length") cl = parseInt(hdr.value || "0", 10) || 0;
+        }
+        const entry = classifySniffedMedia(details.url, ct, cl);
+        if (!entry) return;
+
+        let bucket = tabMedia.get(details.tabId);
+        if (!bucket) {
+            bucket = new Map();
+            tabMedia.set(details.tabId, bucket);
+        }
+        if (bucket.has(entry.url) || bucket.size >= MAX_SNIFFED_PER_TAB) return;
+        bucket.set(entry.url, entry);
+
+        const list = Array.from(bucket.values());
+        updateTabBadge(details.tabId, list.length);
+        chrome.tabs.sendMessage(details.tabId, {
+            type: "ANIMUSVAULT_MEDIA_UPDATED",
+            items: list,
+        }, () => void chrome.runtime.lastError);
+    }, { urls: ["http://*/*", "https://*/*"] }, ["responseHeaders"]);
+}
+
+chrome.tabs?.onRemoved?.addListener((tabId) => tabMedia.delete(tabId));
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+    if (changeInfo.status === "loading" && changeInfo.url) {
+        tabMedia.delete(tabId);
+        updateTabBadge(tabId, 0);
     }
 });

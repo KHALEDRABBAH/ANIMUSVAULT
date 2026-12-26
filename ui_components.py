@@ -1150,6 +1150,24 @@ class VideoFormatDialog(QDialog):
         self.filename_edit.setPlaceholderText(_tr("Use the video title"))
         self.filename_edit.setMaxLength(160)
         form.addWidget(self.filename_edit, 3, 1)
+
+        form.addWidget(QLabel(_tr("Convert audio (optional)")), 4, 0)
+        self.audio_format_combo = QComboBox()
+        self.audio_format_combo.addItem(_tr("Keep original format"), "")
+        self.audio_format_combo.addItem("MP3 (320 kbps)", "mp3")
+        self.audio_format_combo.addItem("M4A (AAC)", "m4a")
+        self.audio_format_combo.addItem("FLAC (Lossless)", "flac")
+        form.addWidget(self.audio_format_combo, 4, 1)
+
+        form.addWidget(QLabel(_tr("Subtitles")), 5, 0)
+        self.subtitles_combo = QComboBox()
+        self.subtitles_combo.addItem(_tr("None"), "")
+        self.subtitles_combo.addItem(_tr("Arabic + English (embed)"), "ar,en")
+        self.subtitles_combo.addItem(_tr("All available"), "all")
+        form.addWidget(self.subtitles_combo, 5, 1)
+
+        self.embed_metadata_cb = QCheckBox(_tr("Embed thumbnail & metadata tags (requires FFmpeg)"))
+        form.addWidget(self.embed_metadata_cb, 6, 1)
         layout.addLayout(form)
 
         self._hint = QLabel()
@@ -1287,6 +1305,9 @@ class VideoFormatDialog(QDialog):
             "save_dir": folder,
             "filename": filename,
             "output_template": output_template,
+            "audio_format": self.audio_format_combo.currentData() or "",
+            "subtitles": self.subtitles_combo.currentData() or "",
+            "embed_metadata": self.embed_metadata_cb.isChecked(),
         }
         self.accept()
 
@@ -1858,6 +1879,54 @@ class SettingsDialog(QDialog):
             bw_note.setWordWrap(True)
             lay.addWidget(bw_note)
 
+        # --- POWER TOOLS & AUTOMATION ---
+        power_hdr = QLabel(_tr("POWER TOOLS & AUTOMATION"))
+        power_hdr.setStyleSheet("font-weight:bold;color:#DF5962;margin-top:12px;letter-spacing:0.8px;")
+        lay.addWidget(power_hdr)
+
+        self.auto_extract_cb = QCheckBox(_tr("Auto-extract archives after download (ZIP, TAR, RAR, 7z, multi-part)"))
+        self.auto_extract_cb.setChecked(bool(self.mgr.db.get_setting("auto_extract_enabled", False)))
+        lay.addWidget(self.auto_extract_cb)
+
+        self.auto_extract_del_cb = QCheckBox(_tr("Delete archive files after successful extraction"))
+        self.auto_extract_del_cb.setChecked(bool(self.mgr.db.get_setting("auto_extract_delete", False)))
+        lay.addWidget(self.auto_extract_del_cb)
+
+        self.defender_scan_cb = QCheckBox(_tr("Scan completed downloads with Windows Defender"))
+        self.defender_scan_cb.setChecked(bool(self.mgr.db.get_setting("defender_scan_enabled", False)))
+        lay.addWidget(self.defender_scan_cb)
+
+        post_row = QHBoxLayout()
+        post_row.addWidget(QLabel(_tr("When queue finishes:")))
+        self.post_action_combo = QComboBox()
+        self.post_action_combo.addItem(_tr("Do nothing"), "none")
+        self.post_action_combo.addItem(_tr("Sleep PC"), "sleep")
+        self.post_action_combo.addItem(_tr("Hibernate PC"), "hibernate")
+        self.post_action_combo.addItem(_tr("Shut down PC (60s warning)"), "shutdown")
+        saved_post = str(self.mgr.db.get_setting("post_queue_action", "none") or "none")
+        idx_post = self.post_action_combo.findData(saved_post)
+        self.post_action_combo.setCurrentIndex(idx_post if idx_post >= 0 else 0)
+        post_row.addWidget(self.post_action_combo, 1)
+        lay.addLayout(post_row)
+
+        upd_row = QHBoxLayout()
+        self.ytdlp_update_btn = QPushButton(_tr("Update yt-dlp Now"))
+        self.ytdlp_update_status = QLabel("")
+        self.ytdlp_update_status.setStyleSheet("color:#A5A2A3;font-size:11px;")
+        self.ytdlp_update_btn.clicked.connect(self._run_ytdlp_update)
+        upd_row.addWidget(self.ytdlp_update_btn)
+        upd_row.addWidget(self.ytdlp_update_status, 1)
+        lay.addLayout(upd_row)
+
+        native_row = QHBoxLayout()
+        self.native_ext_id = QLineEdit(str(self.mgr.db.get_setting("chrome_extension_id", "") or ""))
+        self.native_ext_id.setPlaceholderText(_tr("Chrome/Edge Extension ID (for auto-launch without token)"))
+        self.native_reg_btn = QPushButton(_tr("Register Native Host"))
+        self.native_reg_btn.clicked.connect(self._register_native_host)
+        native_row.addWidget(self.native_ext_id, 1)
+        native_row.addWidget(self.native_reg_btn)
+        lay.addLayout(native_row)
+
         lay.addStretch()
 
         # --- BUTTONS (fixed footer, always visible outside the scroll area) ---
@@ -1904,6 +1973,31 @@ class SettingsDialog(QDialog):
             self.def_seg.setValue(segments)
             self.segmented_cb.setChecked(True)
             
+    def _run_ytdlp_update(self):
+        import threading
+        from updater import upgrade_ytdlp
+        self.ytdlp_update_btn.setEnabled(False)
+        self.ytdlp_update_status.setText(_tr("Updating yt-dlp…"))
+        def _worker():
+            ok, msg = upgrade_ytdlp()
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self, lambda: (
+                self.ytdlp_update_btn.setEnabled(True),
+                self.ytdlp_update_status.setText(msg),
+            ))
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _register_native_host(self):
+        from PySide6.QtWidgets import QMessageBox
+        from native_messaging import register_windows_native_host
+        ext_id = self.native_ext_id.text().strip()
+        ok, msg = register_windows_native_host([ext_id])
+        if ok:
+            self.mgr.db.set_setting("chrome_extension_id", ext_id)
+            QMessageBox.information(self, _tr("Native Host Registered"), msg)
+        else:
+            QMessageBox.warning(self, _tr("Registration Failed"), msg)
+
     def save(self):
         from PySide6.QtWidgets import QMessageBox
 
@@ -1935,6 +2029,11 @@ class SettingsDialog(QDialog):
         self.mgr.db.set_setting("read_timeout_seconds", self.read_timeout_spin.value())
         self.mgr.db.set_setting("performance_mode", self.performance_profile.currentData() or "custom")
         self.mgr.db.set_setting("shutdown_on_complete", self.shutdown_cb.isChecked())
+        self.mgr.db.set_setting("auto_extract_enabled", self.auto_extract_cb.isChecked())
+        self.mgr.db.set_setting("auto_extract_delete", self.auto_extract_del_cb.isChecked())
+        self.mgr.db.set_setting("defender_scan_enabled", self.defender_scan_cb.isChecked())
+        self.mgr.db.set_setting("post_queue_action", self.post_action_combo.currentData() or "none")
+        self.mgr.db.set_setting("chrome_extension_id", self.native_ext_id.text().strip())
         self.mgr.db.set_setting("global_speed_kb", self.speed_spin.value())
         self.mgr.db.set_setting("language", self.lang_cb.currentText())
         self.mgr.db.set_setting("play_sound", self.sound_cb.isChecked())

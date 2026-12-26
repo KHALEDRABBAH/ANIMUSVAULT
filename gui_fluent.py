@@ -214,6 +214,7 @@ class MainWindow(FluentWorkbenchWindow):
             self._on_extension_sharepoint_manifest
         )
         self._bridge.start()
+        self.mgr.signals.queue_finished.connect(self._on_queue_finished)
 
         # Clipboard monitoring is opt-in. Capture only supported links and
         # offer them for the queue; copying a URL never starts a download.
@@ -1203,6 +1204,17 @@ class MainWindow(FluentWorkbenchWindow):
         else:
             self.mgr.pause_task(tid)
 
+    @Slot()
+    def _on_queue_finished(self):
+        action = str(self.mgr.db.get_setting("post_queue_action", "none") or "none").lower()
+        if action == "none" and self.mgr.db.get_setting("shutdown_on_complete", False):
+            action = "shutdown"
+        if action != "none":
+            from post_actions import execute_power_action
+            ok, msg = execute_power_action(action)
+            if ok:
+                self.status_bar.update_entry("status", text=msg)
+
     @Slot(str)
     def _on_complete(self, tid):
         card_info = self._cards.get(tid)
@@ -1223,6 +1235,30 @@ class MainWindow(FluentWorkbenchWindow):
                     "Always scan with an antivirus before running.",
                     QMessageBox.Ok
                 )
+            # Power Tools: optional background Windows Defender scan & auto-extract
+            try:
+                completed_path = t.filepath
+            except ValueError:
+                completed_path = ""
+            if completed_path and os.path.isfile(completed_path):
+                if self.mgr.db.get_setting("defender_scan_enabled", False):
+                    def _scan_bg(path=completed_path, name=t.filename):
+                        from post_actions import scan_file_with_defender
+                        ok, msg = scan_file_with_defender(path)
+                        self.status_update_requested.emit(f"Defender ({name}): {msg}")
+                    threading.Thread(target=_scan_bg, daemon=True).start()
+                if self.mgr.db.get_setting("auto_extract_enabled", False):
+                    from archive_extractor import is_supported_archive, extract_archive
+                    if is_supported_archive(completed_path):
+                        del_after = bool(self.mgr.db.get_setting("auto_extract_delete", False))
+                        def _extract_bg(path=completed_path, name=t.filename, rm=del_after):
+                            self.status_update_requested.emit(f"Extracting {name}…")
+                            outcome = extract_archive(path, delete_after=rm)
+                            self.status_update_requested.emit(
+                                f"Extracted {name}: {outcome.message}" if outcome.ok
+                                else f"Extract skipped ({name}): {outcome.message}"
+                            )
+                        threading.Thread(target=_extract_bg, daemon=True).start()
 
     @Slot(str, str)
     def _on_error(self, tid, msg):
@@ -2567,6 +2603,9 @@ class MainWindow(FluentWorkbenchWindow):
                                 ytdlp_quality=selection["quality"],
                                 ytdlp_format_selector=selection["selector"],
                                 ytdlp_output_template=selection["output_template"],
+                                ytdlp_audio_format=selection.get("audio_format", ""),
+                                ytdlp_subtitles=selection.get("subtitles", ""),
+                                ytdlp_embed_metadata=bool(selection.get("embed_metadata", False)),
                                 save_dir=save["save_dir"],
                                 original_url=result.original_url,
                                 extra_headers=req_headers,

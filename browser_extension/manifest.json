@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ANIMUSVAULT Browser Bridge",
-  "version": "1.2.0",
-  "description": "Download videos (YouTube, SharePoint view-only, Facebook, Instagram, etc.) and route browser downloads to ANIMUSVAULT.",
+  "version": "1.3.0",
+  "description": "IDM-style media sniffer, YouTube & SharePoint view-only downloader, and browser bridge for ANIMUSVAULT.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -15,7 +15,9 @@
     "storage",
     "notifications",
     "activeTab",
-    "scripting"
+    "scripting",
+    "webRequest",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -31,6 +33,16 @@
         "*://music.youtube.com/*"
       ],
       "js": ["youtube_content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": [
+        "*://www.youtube.com/*",
+        "*://m.youtube.com/*",
+        "*://music.youtube.com/*"
+      ],
+      "js": ["media_sniffer.js"],
       "run_at": "document_idle"
     }
   ],

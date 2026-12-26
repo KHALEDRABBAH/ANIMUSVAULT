@@ -88,4 +88,48 @@ document.addEventListener("DOMContentLoaded", () => {
             : "Could not send the SharePoint session."), message.ok ? "success" : "error");
         return false;
     });
+
+    // Populate IDM-style sniffed media list for the active tab
+    const sniffedSection = document.getElementById("sniffedSection");
+    const sniffedList = document.getElementById("sniffedList");
+    if (sniffedSection && sniffedList && chrome.tabs?.query) {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            const tab = Array.isArray(tabs) ? tabs[0] : null;
+            if (!tab || typeof tab.id !== "number") return;
+            chrome.runtime.sendMessage({ type: "ANIMUSVAULT_GET_TAB_MEDIA", tabId: tab.id }, (resp) => {
+                if (chrome.runtime.lastError || !Array.isArray(resp?.items) || !resp.items.length) return;
+                sniffedSection.style.display = "block";
+                for (const item of resp.items) {
+                    const row = document.createElement("div");
+                    row.style.cssText = "display:flex;align-items:center;gap:6px;padding:5px 7px;border-radius:6px;background:#191a1e;border:1px solid #2e2f36;font-size:11px;";
+                    const text = document.createElement("span");
+                    text.style.cssText = "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e6e4e0;";
+                    text.textContent = `[${item.kind || "MEDIA"}] ${item.label || item.url}`;
+                    text.title = item.url;
+                    const btn = document.createElement("button");
+                    btn.type = "button";
+                    btn.textContent = "Get";
+                    btn.style.cssText = "height:24px;padding:0 9px;border-radius:5px;border:1px solid #c32c39;background:#a51f2c;color:#fff;font-size:10px;cursor:pointer;";
+                    btn.addEventListener("click", () => {
+                        btn.disabled = true;
+                        chrome.runtime.sendMessage({
+                            type: "ANIMUSVAULT_DOWNLOAD_SNIFFED",
+                            url: item.url,
+                            referer: tab.url || "",
+                        }, (r) => {
+                            if (chrome.runtime.lastError || !r?.ok) {
+                                btn.disabled = false;
+                                setStatus(chrome.runtime.lastError?.message || r?.message || "Failed to send media.", "error");
+                            } else {
+                                btn.textContent = "✓";
+                                setStatus(r.message || "Media queued.", "success");
+                            }
+                        });
+                    });
+                    row.append(text, btn);
+                    sniffedList.appendChild(row);
+                }
+            });
+        });
+    }
 });

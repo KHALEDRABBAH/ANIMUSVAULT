@@ -37,6 +37,8 @@ SPEED_WINDOW = 5.0
 MAX_RETRIES = 3
 BACKOFF_BASE = 2
 DEFAULT_SEGMENTS = 8
+MIN_DYNAMIC_SPLIT_REMAINING = 2 * 1024 * 1024  # 2 MiB minimum remaining to split
+MAX_DYNAMIC_SEGMENTS = 16
 WS_PORT = 9898
 STREAM_TIMEOUT = (10, 30)   # H2: (connect_timeout, read_timeout) in seconds
 STALL_TIMEOUT = 60          # H2: abort if no data received for this many seconds
@@ -272,6 +274,10 @@ class DownloadTask:
         allow_insufficient_space: bool = False,
         cookie_scope_host: str = "",
         space_query: Optional[Callable] = None,
+        ytdlp_audio_format: str = "",
+        ytdlp_subtitles: str = "",
+        ytdlp_embed_metadata: bool = False,
+        dynamic_splitting: bool = True,
     ) -> None:
         self.task_id = task_id
         self.url = url
@@ -316,6 +322,12 @@ class DownloadTask:
             max(5, min(300, read_timeout)),
         )
         self.ytdlp_quality = ytdlp_quality
+        audio_fmt = str(ytdlp_audio_format or "").strip().lower()
+        self.ytdlp_audio_format = audio_fmt if audio_fmt in {"mp3", "m4a", "flac", "opus", "wav"} else ""
+        subs = str(ytdlp_subtitles or "").strip().lower()
+        self.ytdlp_subtitles = subs if subs in {"ar,en", "en", "ar", "all"} else ""
+        self.ytdlp_embed_metadata = bool(ytdlp_embed_metadata)
+        self.dynamic_splitting = bool(dynamic_splitting)
         if (isinstance(ytdlp_output_template, str)
                 and len(ytdlp_output_template) <= 240
                 and not any(char in ytdlp_output_template for char in '/\\:<>|"*?')
@@ -1125,12 +1137,24 @@ class DownloadTask:
         self._emit_segments()
 
         errors: List[str] = []
-        with ThreadPoolExecutor(max_workers=min(32, len(specs))) as executor:
-            futures = [executor.submit(self._download_segment, s) for s in specs]
-            for future in futures:
-                err = future.result()
-                if err:
-                    errors.append(err)
+        max_cap = min(32, max(len(specs), MAX_DYNAMIC_SEGMENTS))
+        with ThreadPoolExecutor(max_workers=max_cap) as executor:
+            pending = {executor.submit(self._download_segment, s): s for s in specs}
+            from concurrent.futures import wait as _cf_wait, FIRST_COMPLETED
+            while pending:
+                done, _ = _cf_wait(pending.keys(), return_when=FIRST_COMPLETED)
+                for future in done:
+                    pending.pop(future, None)
+                    err = future.result()
+                    if err:
+                        errors.append(err)
+                    elif (self.dynamic_splitting
+                          and not errors
+                          and not self._stop_event.is_set()
+                          and len(specs) < max_cap):
+                        stolen = self._try_steal_segment(specs)
+                        if stolen is not None:
+                            pending[executor.submit(self._download_segment, stolen)] = stolen
 
         if self._stop_event.is_set():
             return
@@ -1144,6 +1168,47 @@ class DownloadTask:
             return
 
         self._verify_and_merge(specs)
+
+    def _try_steal_segment(self, specs: List[SegmentSpec]) -> Optional[SegmentSpec]:
+        """IDM-style dynamic segment splitting: split the largest active segment in half."""
+        with self._seg_lock:
+            best_donor = None
+            best_remaining = 0
+            best_written = 0
+            for candidate in specs:
+                if self._segment_states.get(candidate.seg_id) != "active":
+                    continue
+                written = self._segment_progress.get(candidate.seg_id, 0)
+                remaining = candidate.expected_size - written
+                if remaining >= MIN_DYNAMIC_SPLIT_REMAINING and remaining > best_remaining:
+                    best_donor = candidate
+                    best_remaining = remaining
+                    best_written = written
+            if best_donor is None:
+                return None
+
+            split_point = best_donor.start + best_written + (best_remaining // 2)
+            if split_point <= best_donor.start + best_written or split_point > best_donor.end:
+                return None
+
+            old_end = best_donor.end
+            best_donor.end = split_point - 1
+            new_id = len(specs)
+            new_spec = SegmentSpec(
+                seg_id=new_id,
+                start=split_point,
+                end=old_end,
+                part_path=f"{self.filepath}.part{new_id}",
+            )
+            specs.append(new_spec)
+            self._active_segment_count = len(specs)
+            self._segment_progress[new_id] = 0
+            self._segment_states[new_id] = "idle"
+            logger.info(
+                "[TASK-%s] Dynamically split segment %d at byte %d -> new segment %d (%d-%d)",
+                self.task_id, best_donor.seg_id, split_point, new_id, split_point, old_end,
+            )
+            return new_spec
 
     def _verify_and_merge(self, specs: List[SegmentSpec]) -> None:
         """P0-B: verify every segment (existence, size, ordering, gaps) before merging."""
@@ -1309,11 +1374,23 @@ class DownloadTask:
                                     resp.close()
                                     self._update_segment_state(seg_id, 'idle')
                                     return None
-                                f.write(chunk)
-                                with self._seg_lock:  # C5: thread-safe
+                                with self._seg_lock:  # C5: thread-safe + dynamic split bound
+                                    cur_expected = spec.expected_size
+                                    cur_written = self._segment_progress[seg_id]
+                                    needed = max(0, cur_expected - cur_written)
+                                    if needed == 0:
+                                        resp.close()
+                                        break
+                                    if len(chunk) > needed:
+                                        chunk = chunk[:needed]
+                                    f.write(chunk)
                                     self._segment_progress[seg_id] += len(chunk)
+                                    done_early = self._segment_progress[seg_id] >= cur_expected
                                 self._speed_samples.append((time.monotonic(), len(chunk)))
                                 self._update_total_progress()
+                                if done_early:
+                                    resp.close()
+                                    break
                 except OSError as e:
                     # requests exceptions inherit from OSError — they are network
                     # errors and must be retried by the outer handlers, not
@@ -1323,10 +1400,12 @@ class DownloadTask:
                     self._update_segment_state(seg_id, 'error')
                     return f"Segment {seg_id} disk error: {e}"
 
+                with self._seg_lock:
+                    final_expected = spec.expected_size
                 actual = os.path.getsize(part_path)
-                if actual != expected:
+                if actual != final_expected:
                     self._update_segment_state(seg_id, 'error')
-                    return f"Segment {seg_id} downloaded {actual:,} bytes (expected {expected:,})."
+                    return f"Segment {seg_id} downloaded {actual:,} bytes (expected {final_expected:,})."
                 self._update_segment_state(seg_id, 'done')
                 return None  # Success
 
@@ -1626,11 +1705,12 @@ class DownloadTask:
         selected_format = self.ytdlp_format_selector or quality_map.get(
             str(self.ytdlp_quality), quality_map["best"]
         )
-        if "+" in selected_format and not has_ffmpeg:
+        needs_ffmpeg_post = bool(self.ytdlp_audio_format) or bool(self.ytdlp_embed_metadata)
+        if ("+" in selected_format or needs_ffmpeg_post) and not has_ffmpeg:
             self._fail(
-                "FFmpeg is required to merge the selected video and audio formats, "
+                "FFmpeg is required to merge or convert the selected media formats, "
                 "but no usable FFmpeg executable was found. Install FFmpeg or choose "
-                "a format that already includes audio."
+                "a format that does not require conversion."
             )
             return
 
@@ -1663,6 +1743,30 @@ class DownloadTask:
         
         if has_ffmpeg:
             ydl_opts["ffmpeg_location"] = ffmpeg_path
+
+        postprocessors = []
+        if self.ytdlp_audio_format:
+            ydl_opts["format"] = "bestaudio/best"
+            postprocessors.append({
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": self.ytdlp_audio_format,
+                "preferredquality": "320" if self.ytdlp_audio_format == "mp3" else "0",
+            })
+        if self.ytdlp_subtitles:
+            ydl_opts["writesubtitles"] = True
+            ydl_opts["writeautomaticsub"] = True
+            ydl_opts["subtitleslangs"] = (
+                ["all"] if self.ytdlp_subtitles == "all" else self.ytdlp_subtitles.split(",")
+            )
+            if has_ffmpeg and not self.ytdlp_audio_format:
+                ydl_opts["embedsubtitles"] = True
+                postprocessors.append({"key": "FFmpegEmbedSubtitle"})
+        if self.ytdlp_embed_metadata and has_ffmpeg:
+            ydl_opts["writethumbnail"] = True
+            postprocessors.append({"key": "FFmpegMetadata"})
+            postprocessors.append({"key": "EmbedThumbnail"})
+        if postprocessors:
+            ydl_opts["postprocessors"] = postprocessors
 
         # View-only SharePoint/Stream DASH manifests download significantly faster
         # with concurrent fragments and no playlist expansion.
@@ -2456,6 +2560,9 @@ class DownloadManager:
         deferred: bool = False,
         allow_insufficient_space: bool = False,
         cookie_scope_host: str = "",
+        ytdlp_audio_format: str = "",
+        ytdlp_subtitles: str = "",
+        ytdlp_embed_metadata: bool = False,
     ) -> str:
         with self._tasks_lock:  # P0: Thread-safe counter
             self._counter += 1
@@ -2483,6 +2590,9 @@ class DownloadManager:
             checksum_algo=checksum_algo,
             duplicate_query=self._ask_duplicate,
             mirrors=mirrors,
+            ytdlp_audio_format=ytdlp_audio_format,
+            ytdlp_subtitles=ytdlp_subtitles,
+            ytdlp_embed_metadata=ytdlp_embed_metadata,
         )
         with self._tasks_lock:  # C4
             self.tasks[task_id] = task
