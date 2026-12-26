@@ -197,3 +197,85 @@ def preferred_choice_index(choices: list[dict[str, Any]], preference: str) -> in
                   if 0 < choice["height"] <= max_height]
         return max(videos, key=lambda pair: (pair[1]["height"], pair[1]["fps"], pair[1]["size"]))[0] if videos else -1
     return -1
+
+
+def parse_timecode(text: str) -> float | None:
+    """Parse ``SS``, ``MM:SS``, or ``HH:MM:SS`` (optional fractional seconds).
+
+    Returns ``None`` for blank input. Raises ``ValueError`` for invalid syntax
+    or negative/non-finite values.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    if len(parts) > 3:
+        raise ValueError("Use SS, MM:SS, or HH:MM:SS format.")
+    try:
+        nums = [float(p.strip()) for p in parts]
+    except ValueError as exc:
+        raise ValueError("Timecode must contain numbers separated by ':'.") from exc
+    if any(n < 0 for n in nums):
+        raise ValueError("Timecode cannot be negative.")
+    if len(nums) == 1:
+        return nums[0]
+    if len(nums) == 2:
+        minutes, seconds = nums
+        if seconds >= 60:
+            raise ValueError("Seconds must be less than 60.")
+        return minutes * 60.0 + seconds
+    hours, minutes, seconds = nums
+    if minutes >= 60 or seconds >= 60:
+        raise ValueError("Minutes and seconds must be less than 60.")
+    return hours * 3600.0 + minutes * 60.0 + seconds
+
+
+def format_timecode(seconds: float) -> str:
+    """Format non-negative seconds as ``MM:SS`` or ``HH:MM:SS``."""
+    total = max(0, int(round(float(seconds))))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def format_timecode_filename(seconds: float) -> str:
+    """Windows-safe timecode label for clipped filenames (``-`` instead of ``:``)."""
+    return format_timecode(seconds).replace(":", "-")
+
+
+def validate_clip_range(
+    start_text: str,
+    end_text: str,
+    duration: float | None = None,
+) -> tuple[float | None, float | None, str]:
+    """Validate optional start/end timecode strings for video trimming.
+
+    Returns ``(start_seconds, end_seconds, error_message)``. When
+    ``error_message`` is non-empty, callers must not queue the clip.
+    """
+    try:
+        start = parse_timecode(start_text)
+    except ValueError as exc:
+        return None, None, f"Start time: {exc}"
+    try:
+        end = parse_timecode(end_text)
+    except ValueError as exc:
+        return None, None, f"End time: {exc}"
+
+    if start is None and end is None:
+        return None, None, "Enter a start time, an end time, or both."
+
+    dur = float(duration) if duration and float(duration) > 0 else None
+    if dur is not None:
+        if start is not None and start >= dur:
+            return None, None, f"Start time must be before video end ({format_timecode(dur)})."
+        if end is not None and end > dur:
+            return None, None, f"End time exceeds video duration ({format_timecode(dur)})."
+
+    effective_start = start if start is not None else 0.0
+    if end is not None and end <= effective_start:
+        return None, None, "End time must be greater than start time."
+
+    return start, end, ""

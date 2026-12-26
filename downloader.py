@@ -277,6 +277,9 @@ class DownloadTask:
         ytdlp_audio_format: str = "",
         ytdlp_subtitles: str = "",
         ytdlp_embed_metadata: bool = False,
+        ytdlp_clip_start: Optional[float] = None,
+        ytdlp_clip_end: Optional[float] = None,
+        ytdlp_exact_cut: bool = True,
         dynamic_splitting: bool = True,
     ) -> None:
         self.task_id = task_id
@@ -327,6 +330,19 @@ class DownloadTask:
         subs = str(ytdlp_subtitles or "").strip().lower()
         self.ytdlp_subtitles = subs if subs in {"ar,en", "en", "ar", "all"} else ""
         self.ytdlp_embed_metadata = bool(ytdlp_embed_metadata)
+        self.ytdlp_clip_start = (
+            max(0.0, float(ytdlp_clip_start))
+            if ytdlp_clip_start is not None else None
+        )
+        self.ytdlp_clip_end = (
+            max(0.0, float(ytdlp_clip_end))
+            if ytdlp_clip_end is not None else None
+        )
+        if (self.ytdlp_clip_start is not None and self.ytdlp_clip_end is not None
+                and self.ytdlp_clip_end <= self.ytdlp_clip_start):
+            self.ytdlp_clip_start = None
+            self.ytdlp_clip_end = None
+        self.ytdlp_exact_cut = bool(ytdlp_exact_cut)
         self.dynamic_splitting = bool(dynamic_splitting)
         if (isinstance(ytdlp_output_template, str)
                 and len(ytdlp_output_template) <= 240
@@ -1705,7 +1721,12 @@ class DownloadTask:
         selected_format = self.ytdlp_format_selector or quality_map.get(
             str(self.ytdlp_quality), quality_map["best"]
         )
-        needs_ffmpeg_post = bool(self.ytdlp_audio_format) or bool(self.ytdlp_embed_metadata)
+        has_clip_range = self.ytdlp_clip_start is not None or self.ytdlp_clip_end is not None
+        needs_ffmpeg_post = (
+            bool(self.ytdlp_audio_format)
+            or bool(self.ytdlp_embed_metadata)
+            or has_clip_range
+        )
         if ("+" in selected_format or needs_ffmpeg_post) and not has_ffmpeg:
             self._fail(
                 "FFmpeg is required to merge or convert the selected media formats, "
@@ -1767,6 +1788,12 @@ class DownloadTask:
             postprocessors.append({"key": "EmbedThumbnail"})
         if postprocessors:
             ydl_opts["postprocessors"] = postprocessors
+        if has_clip_range:
+            from yt_dlp.utils import download_range_func
+            clip_start = self.ytdlp_clip_start if self.ytdlp_clip_start is not None else 0.0
+            clip_end = self.ytdlp_clip_end if self.ytdlp_clip_end is not None else float("inf")
+            ydl_opts["download_ranges"] = download_range_func(None, [(clip_start, clip_end)])
+            ydl_opts["force_keyframes_at_cuts"] = bool(self.ytdlp_exact_cut)
 
         # View-only SharePoint/Stream DASH manifests download significantly faster
         # with concurrent fragments and no playlist expansion.
@@ -2249,6 +2276,12 @@ class DownloadManager:
                 mirrors=meta.get('mirrors') or None,
                 ytdlp_output_template=meta.get('ytdlp_output_template'),
                 ytdlp_format_selector=meta.get('ytdlp_format_selector'),
+                ytdlp_audio_format=meta.get('ytdlp_audio_format', ''),
+                ytdlp_subtitles=meta.get('ytdlp_subtitles', ''),
+                ytdlp_embed_metadata=bool(meta.get('ytdlp_embed_metadata', False)),
+                ytdlp_clip_start=meta.get('ytdlp_clip_start'),
+                ytdlp_clip_end=meta.get('ytdlp_clip_end'),
+                ytdlp_exact_cut=bool(meta.get('ytdlp_exact_cut', True)),
                 deferred=meta.get('deferred', False),
                 allow_insufficient_space=meta.get('allow_insufficient_space', False),
                 cookie_scope_host=meta.get('cookie_scope_host', ''),
@@ -2563,6 +2596,9 @@ class DownloadManager:
         ytdlp_audio_format: str = "",
         ytdlp_subtitles: str = "",
         ytdlp_embed_metadata: bool = False,
+        ytdlp_clip_start: Optional[float] = None,
+        ytdlp_clip_end: Optional[float] = None,
+        ytdlp_exact_cut: bool = True,
     ) -> str:
         with self._tasks_lock:  # P0: Thread-safe counter
             self._counter += 1
@@ -2593,6 +2629,9 @@ class DownloadManager:
             ytdlp_audio_format=ytdlp_audio_format,
             ytdlp_subtitles=ytdlp_subtitles,
             ytdlp_embed_metadata=ytdlp_embed_metadata,
+            ytdlp_clip_start=ytdlp_clip_start,
+            ytdlp_clip_end=ytdlp_clip_end,
+            ytdlp_exact_cut=ytdlp_exact_cut,
         )
         with self._tasks_lock:  # C4
             self.tasks[task_id] = task
@@ -2605,6 +2644,18 @@ class DownloadManager:
             metadata["ytdlp_output_template"] = task.ytdlp_output_template
         if task.ytdlp_format_selector:
             metadata["ytdlp_format_selector"] = task.ytdlp_format_selector
+        if task.ytdlp_audio_format:
+            metadata["ytdlp_audio_format"] = task.ytdlp_audio_format
+        if task.ytdlp_subtitles:
+            metadata["ytdlp_subtitles"] = task.ytdlp_subtitles
+        if task.ytdlp_embed_metadata:
+            metadata["ytdlp_embed_metadata"] = True
+        if task.ytdlp_clip_start is not None:
+            metadata["ytdlp_clip_start"] = task.ytdlp_clip_start
+        if task.ytdlp_clip_end is not None:
+            metadata["ytdlp_clip_end"] = task.ytdlp_clip_end
+        if task.ytdlp_clip_start is not None or task.ytdlp_clip_end is not None:
+            metadata["ytdlp_exact_cut"] = task.ytdlp_exact_cut
         if task.deferred:
             metadata["deferred"] = True
         if task.allow_insufficient_space:

@@ -1084,8 +1084,8 @@ class VideoFormatDialog(QDialog):
             metadata.get("formats") or [], ffmpeg_available=find_ffmpeg() is not None
         )
         self.setWindowTitle(_tr("Choose Video Format · ANIMUSVAULT"))
-        self.setMinimumSize(680, 520)
-        self.resize(760, 620)
+        self.setMinimumSize(680, 600)
+        self.resize(760, 700)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
@@ -1179,6 +1179,49 @@ class VideoFormatDialog(QDialog):
 
         self.embed_metadata_cb = QCheckBox(_tr("Embed thumbnail & metadata tags (requires FFmpeg)"))
         form.addWidget(self.embed_metadata_cb, 6, 1)
+
+        from video_formats import format_timecode
+        self._video_duration = None
+        try:
+            raw_dur = float(metadata.get("duration") or 0)
+            if raw_dur > 0:
+                self._video_duration = raw_dur
+        except (TypeError, ValueError):
+            self._video_duration = None
+        self._ffmpeg_available = find_ffmpeg() is not None
+
+        self.trim_enabled_cb = QCheckBox(_tr("Download only a section (requires FFmpeg)"))
+        self.trim_enabled_cb.setEnabled(self._ffmpeg_available)
+        self.trim_enabled_cb.toggled.connect(self._update_trim_controls)
+        form.addWidget(QLabel(_tr("Trim video")), 7, 0)
+        form.addWidget(self.trim_enabled_cb, 7, 1)
+
+        trim_row = QHBoxLayout()
+        trim_row.setSpacing(8)
+        self.clip_start_edit = QLineEdit()
+        self.clip_start_edit.setPlaceholderText("00:00")
+        self.clip_start_edit.setMaxLength(12)
+        self.clip_start_edit.textChanged.connect(self._update_trim_controls)
+        self.clip_end_edit = QLineEdit()
+        self.clip_end_edit.setPlaceholderText(
+            format_timecode(self._video_duration) if self._video_duration else "MM:SS or HH:MM:SS"
+        )
+        self.clip_end_edit.setMaxLength(12)
+        self.clip_end_edit.textChanged.connect(self._update_trim_controls)
+        trim_row.addWidget(QLabel(_tr("From")))
+        trim_row.addWidget(self.clip_start_edit, 1)
+        trim_row.addWidget(QLabel(_tr("To")))
+        trim_row.addWidget(self.clip_end_edit, 1)
+        form.addLayout(trim_row, 8, 1)
+
+        self.exact_cut_cb = QCheckBox(_tr("Frame-accurate cut (re-encodes around cut points)"))
+        self.exact_cut_cb.setChecked(True)
+        form.addWidget(self.exact_cut_cb, 9, 1)
+
+        self.trim_status_label = QLabel()
+        self.trim_status_label.setObjectName("VideoFormatHint")
+        self.trim_status_label.setWordWrap(True)
+        form.addWidget(self.trim_status_label, 10, 1)
         layout.addLayout(form)
 
         self._hint = QLabel()
@@ -1202,6 +1245,7 @@ class VideoFormatDialog(QDialog):
         self.format_combo.setCurrentIndex(index)
         self.format_combo.currentIndexChanged.connect(self._update_choice)
         self._update_choice()
+        self._update_trim_controls()
         self._load_thumbnail(str(metadata.get("thumbnail") or ""))
 
     @staticmethod
@@ -1272,6 +1316,48 @@ class VideoFormatDialog(QDialog):
         self.download_button.setEnabled(isinstance(choice, dict) and bool(self.folder_edit.text().strip()))
         self.format_details.setText(choice["details"] if isinstance(choice, dict) else _tr("Choose a format to continue."))
 
+    def _update_trim_controls(self, *_args):
+        enabled = self._ffmpeg_available and self.trim_enabled_cb.isChecked()
+        self.clip_start_edit.setEnabled(enabled)
+        self.clip_end_edit.setEnabled(enabled)
+        self.exact_cut_cb.setEnabled(enabled)
+        if not self._ffmpeg_available:
+            self.trim_status_label.setText(_tr("Install FFmpeg to enable video trimming."))
+            self.trim_status_label.setStyleSheet("")
+            return
+        if not enabled:
+            if self._video_duration:
+                from video_formats import format_timecode
+                self.trim_status_label.setText(
+                    f"{_tr('Full video')}: {format_timecode(self._video_duration)}"
+                )
+            else:
+                self.trim_status_label.setText("")
+            self.trim_status_label.setStyleSheet("")
+            return
+        from video_formats import validate_clip_range, format_timecode
+        start, end, err = validate_clip_range(
+            self.clip_start_edit.text(),
+            self.clip_end_edit.text(),
+            duration=self._video_duration,
+        )
+        if err:
+            self.trim_status_label.setText(err)
+            self.trim_status_label.setStyleSheet("color: #FF8892;")
+            return
+        eff_start = start if start is not None else 0.0
+        eff_end = end if end is not None else self._video_duration
+        if eff_end is not None:
+            self.trim_status_label.setText(
+                f"{_tr('Selected clip')}: {format_timecode(eff_start)} → {format_timecode(eff_end)} "
+                f"({format_timecode(eff_end - eff_start)})"
+            )
+        else:
+            self.trim_status_label.setText(
+                f"{_tr('Selected clip')}: {format_timecode(eff_start)} → {_tr('end')}"
+            )
+        self.trim_status_label.setStyleSheet("color: #6EE7A0;")
+
     def _browse_folder(self):
         folder = QFileDialog.getExistingDirectory(self, _tr("Select Download Folder"), self.folder_edit.text())
         if folder:
@@ -1308,17 +1394,48 @@ class VideoFormatDialog(QDialog):
             extension = choice.get("ext") or "mp4"
             filename = f"{custom_name}.{extension}"
 
+        clip_start = None
+        clip_end = None
+        exact_cut = True
+        if self.trim_enabled_cb.isChecked():
+            from video_formats import validate_clip_range, format_timecode_filename
+            clip_start, clip_end, trim_err = validate_clip_range(
+                self.clip_start_edit.text(),
+                self.clip_end_edit.text(),
+                duration=self._video_duration,
+            )
+            if trim_err:
+                QMessageBox.warning(self, _tr("Invalid Trim Range"), trim_err)
+                return
+            exact_cut = self.exact_cut_cb.isChecked()
+            s_tag = format_timecode_filename(clip_start if clip_start is not None else 0.0)
+            e_tag = format_timecode_filename(clip_end) if clip_end is not None else "end"
+            clip_suffix = f" [{s_tag}_to_{e_tag}]"
+            stem, ext_part = os.path.splitext(filename)
+            ext_final = ext_part or f".{choice.get('ext') or 'mp4'}"
+            filename = f"{stem}{clip_suffix}{ext_final}"
+            if output_template:
+                tpl_stem = output_template.replace(".%(ext)s", "")
+                output_template = f"{tpl_stem}{clip_suffix}.%(ext)s"
+            else:
+                output_template = f"%(title)s{clip_suffix}.%(ext)s"
+
         self.selection = {
             "selector": choice["selector"],
             "quality": "audio" if choice["audio_only"] else str(choice["height"] or "best"),
             "choice": dict(choice),
-            "size": int(choice.get("size") or getattr(self.resolved_result, "size", 0) or 0),
+            "size": 0 if (clip_start is not None or clip_end is not None) else int(
+                choice.get("size") or getattr(self.resolved_result, "size", 0) or 0
+            ),
             "save_dir": folder,
             "filename": filename,
             "output_template": output_template,
             "audio_format": self.audio_format_combo.currentData() or "",
             "subtitles": self.subtitles_combo.currentData() or "",
             "embed_metadata": self.embed_metadata_cb.isChecked(),
+            "clip_start": clip_start,
+            "clip_end": clip_end,
+            "exact_cut": exact_cut,
         }
         self.accept()
 
