@@ -18,7 +18,7 @@ class SpeedGraph(QWidget):
         super().__init__(parent)
         self.setObjectName("SpeedGraph")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(116)
+        self.setFixedHeight(90)
         self._history = [0.0] * self.SAMPLE_COUNT
         self._current = 0.0
         self._peak = 0.0
@@ -197,34 +197,39 @@ class SpeedGraph(QWidget):
             return
 
         line = QPainterPath()
+        pts = []
         for index, value in enumerate(self._history):
             x = plot.left() + index * plot.width() / (len(self._history) - 1)
             y = plot.bottom() - min(value / maximum, 1.0) * plot.height()
-            if index == 0:
-                line.moveTo(x, y)
-            else:
-                line.lineTo(x, y)
+            pts.append((x, y))
+        line.moveTo(pts[0][0], pts[0][1])
+        for i in range(len(pts) - 1):
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            cx = (x0 + x1) * 0.5
+            line.cubicTo(cx, y0, cx, y1, x1, y1)
 
         area = QPainterPath(line)
         area.lineTo(plot.right(), plot.bottom())
         area.lineTo(plot.left(), plot.bottom())
         area.closeSubpath()
         gradient = QLinearGradient(plot.topLeft(), plot.bottomLeft())
-        gradient.setColorAt(0.0, QColor(223, 65, 78, 86))
-        gradient.setColorAt(1.0, QColor(223, 65, 78, 4))
+        gradient.setColorAt(0.0, QColor(240, 86, 104, 92))
+        gradient.setColorAt(0.65, QColor(200, 35, 55, 22))
+        gradient.setColorAt(1.0, QColor(200, 35, 55, 0))
         painter.fillPath(area, gradient)
 
-        line_color = QColor("#E35A65")
-        line_pen = QPen(line_color, 2.2)
+        line_color = QColor("#F05668")
+        line_pen = QPen(line_color, 2.0)
         line_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         line_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(line_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(line)
-        last_y = plot.bottom() - min(self._history[-1] / maximum, 1.0) * plot.height()
-        painter.setPen(QPen(QColor("#F4F0EB"), 1.5))
+        last_y = pts[-1][1]
+        painter.setPen(QPen(QColor("#F5F6F8"), 1.6))
         painter.setBrush(line_color)
-        painter.drawEllipse(QRectF(plot.right() - 3.5, last_y - 3.5, 7, 7))
+        painter.drawEllipse(QRectF(plot.right() - 4.0, last_y - 4.0, 8, 8))
 
         painter.setFont(label_font)
         painter.setPen(QColor("#827D80"))
