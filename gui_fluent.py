@@ -210,6 +210,9 @@ class MainWindow(FluentWorkbenchWindow):
         self._bridge.sharepoint_session_received.connect(
             self._on_extension_sharepoint_session
         )
+        self._bridge.sharepoint_manifest_received.connect(
+            self._on_extension_sharepoint_manifest
+        )
         self._bridge.start()
 
         # Clipboard monitoring is opt-in. Capture only supported links and
@@ -819,6 +822,43 @@ class MainWindow(FluentWorkbenchWindow):
         else:
             message = f"Browser download saved for later: {filename}"
         self.status_bar.update_entry("status", text=message)
+
+    @Slot(str, dict, dict)
+    def _on_extension_sharepoint_manifest(self, manifest_url: str, headers: dict, metadata: dict):
+        """Queue a view-only SharePoint / Stream DASH videomanifest via yt-dlp + FFmpeg."""
+        from downloader import _sanitize_filename, _validate_url
+        if not _validate_url(manifest_url):
+            self.status_bar.update_entry("status", text="Blocked invalid SharePoint stream URL.")
+            return
+        raw_name = str(metadata.get("filename", "") or "").strip()
+        if raw_name.endswith(" - SharePoint") or raw_name.endswith(" - OneDrive"):
+            raw_name = raw_name.rsplit(" - ", 1)[0].strip()
+        safe_name = _sanitize_filename(raw_name or "SharePoint Video")
+        base_name, ext = os.path.splitext(safe_name)
+        if not base_name:
+            base_name = "SharePoint Video"
+        if ext.lower() not in (".mp4", ".mkv", ".webm", ".mov"):
+            safe_name = f"{base_name}.mp4"
+        try:
+            total_size = max(0, int(metadata.get("total_size", 0) or 0))
+        except (TypeError, ValueError):
+            total_size = 0
+        save_dir = get_auto_save_dir(safe_name, self.mgr.db)
+        task_id = self._queue_task(
+            manifest_url,
+            filename=safe_name,
+            total_size=total_size,
+            engine="yt-dlp",
+            ytdlp_quality="best",
+            ytdlp_output_template=f"{base_name}.%(ext)s",
+            save_dir=save_dir,
+            original_url=headers.get("Referer") or manifest_url,
+            extra_headers=headers,
+        )
+        self.mgr.start_task(task_id)
+        self.status_bar.update_entry(
+            "status", text=f"SharePoint view-only video queued: {safe_name}"
+        )
 
     @Slot(str, dict)
     def _on_extension_sharepoint_session(self, url: str, headers: dict):

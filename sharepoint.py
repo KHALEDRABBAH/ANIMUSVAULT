@@ -69,3 +69,42 @@ def parse_stream_url(url: str) -> SharePointFile | None:
         )
     except (TypeError, ValueError, UnicodeError):
         return None
+
+
+_MS_VIDEO_SUFFIXES = (
+    ".sharepoint.com",
+    ".svc.ms",
+    ".microsoftstream.com",
+    ".sharepoint.us",
+    ".sharepoint.de",
+    ".sharepoint.cn",
+)
+
+
+def is_videomanifest_url(url: str) -> bool:
+    """Return True if `url` is a Microsoft SharePoint/Stream DASH videomanifest URL."""
+    try:
+        parsed = urlsplit(str(url or ""))
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if (
+            parsed.scheme.lower() != "https"
+            or parsed.port not in (None, 443)
+            or parsed.username is not None
+            or parsed.password is not None
+            or not any(host.endswith(suffix) and host != suffix.lstrip(".") for suffix in _MS_VIDEO_SUFFIXES)
+        ):
+            return False
+        path = (parsed.path or "").lower()
+        return "/transform/videomanifest" in path
+    except (TypeError, ValueError, UnicodeError):
+        return False
+
+
+def clean_videomanifest_url(url: str) -> str:
+    """Trim extraneous query parameters after `format=dash` for yt-dlp compatibility."""
+    text = str(url or "").strip()
+    anchor = "format=dash"
+    if anchor in text:
+        idx = text.find(anchor)
+        return text[: idx + len(anchor)]
+    return text

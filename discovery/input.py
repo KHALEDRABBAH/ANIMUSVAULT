@@ -246,6 +246,8 @@ def detect_input_kind(url: str) -> str:
     ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
     if ext in _STREAM_MANIFEST_EXTS:
         return InputKind.MEDIA_URL
+    if "/transform/videomanifest" in path.lower():
+        return InputKind.MEDIA_URL
     if ext in _DIRECT_EXTS:
         return InputKind.DIRECT_URL
     if _is_cloud_or_file_host_url(url):

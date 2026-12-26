@@ -177,3 +177,70 @@ def test_link_resolver_synthesizes_format_and_passes_cookiefile(monkeypatch):
     assert captured_opts.get("_cookiefile_existed") is True
     # Temp cookiefile must be removed after extraction
     assert not os.path.exists(captured_opts["cookiefile"])
+
+
+def test_sharepoint_view_only_videomanifest_helpers_and_routing():
+    from sharepoint import is_videomanifest_url, clean_videomanifest_url
+
+    manifest = (
+        "https://contoso-my.sharepoint.com/_api/v2.1/drives/b!123/items/456"
+        "/transform/videomanifest?docid=abc&part=index&format=dash&extra=ignored"
+    )
+    assert is_videomanifest_url(manifest) is True
+    assert is_videomanifest_url("https://northeurope1-mediap.svc.ms/transform/videomanifest?part=index&format=dash") is True
+    assert is_videomanifest_url("https://evil.example.com/transform/videomanifest?format=dash") is False
+    assert is_videomanifest_url("http://contoso.sharepoint.com/transform/videomanifest?format=dash") is False
+    assert clean_videomanifest_url(manifest).endswith("&format=dash")
+    assert detect_input_kind(manifest) == InputKind.MEDIA_URL
+
+
+def test_sharepoint_manifest_uses_concurrent_fragments_in_ytdlp(tmp_path, monkeypatch):
+    from downloader import DownloadManager, TaskState
+
+    ffmpeg_path = tmp_path / "ffmpeg.exe"
+    ffmpeg_path.write_bytes(b"ffmpeg")
+    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
+    captured = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, opts):
+            captured.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, url, download=True):
+            captured["_called_url"] = url
+            out = tmp_path / "Lecture.mp4"
+            out.write_bytes(b"video bytes")
+            return {"filepath": str(out)}
+
+        def prepare_filename(self, _info):
+            return str(tmp_path / "Lecture.mp4")
+
+    fake_ytdlp = ModuleType("yt_dlp")
+    fake_ytdlp.YoutubeDL = FakeYoutubeDL
+    monkeypatch.setitem(sys.modules, "yt_dlp", fake_ytdlp)
+
+    mgr = DownloadManager(save_dir=str(tmp_path))
+    raw_manifest = (
+        "https://northeurope1-mediap.svc.ms/transform/videomanifest"
+        "?docid=abc&part=index&format=dash&trailing=1"
+    )
+    tid = mgr.add_task(
+        raw_manifest,
+        filename="Lecture.mp4",
+        engine="yt-dlp",
+        ytdlp_output_template="Lecture.%(ext)s",
+    )
+    task = mgr.tasks[tid]
+    task._run_ytdlp()
+
+    assert task.state is TaskState.COMPLETE
+    assert captured["concurrent_fragment_downloads"] == 4
+    assert captured["noplaylist"] is True
+    assert captured["_called_url"].endswith("format=dash")
+

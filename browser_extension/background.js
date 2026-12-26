@@ -182,6 +182,78 @@ async function routeYouTubeVideo(request, sender) {
     }, settings.token);
 }
 
+function isSharePointVideoHost(value) {
+    try {
+        const url = new URL(value);
+        if (url.protocol !== "https:") return false;
+        const host = url.hostname.toLowerCase();
+        return host.endsWith(".sharepoint.com")
+            || host.endsWith(".svc.ms")
+            || host.endsWith(".microsoftstream.com")
+            || host.endsWith(".sharepoint.us")
+            || host.endsWith(".sharepoint.de")
+            || host.endsWith(".sharepoint.cn");
+    } catch (_) {
+        return false;
+    }
+}
+
+async function extractSharePointManifestFromTab(tabId) {
+    if (!chrome.scripting || typeof tabId !== "number") return null;
+    try {
+        const results = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: async () => {
+                if (typeof window.g_fileInfo === "undefined" || !window.g_fileInfo) return null;
+                const transformUrl = window.g_fileInfo[".transformUrl"]
+                    || window.g_fileInfo[".providerCdnTransformUrl"];
+                if (!transformUrl || typeof transformUrl !== "string") return null;
+
+                let sizeBytes = 0;
+                let fileName = typeof window.g_fileInfo.FileLeafRef === "string"
+                    ? window.g_fileInfo.FileLeafRef : "";
+                try {
+                    const urlObj = new URL(transformUrl);
+                    const docid = urlObj.searchParams.get("docid");
+                    if (docid) {
+                        try {
+                            let apiUrl = decodeURIComponent(docid);
+                            if (apiUrl.includes("?")) apiUrl = apiUrl.split("?")[0];
+                            const resp = await fetch(`${apiUrl}?$select=size,name`, {
+                                method: "GET",
+                                headers: { Accept: "application/json" },
+                            });
+                            if (resp.ok) {
+                                const data = await resp.json();
+                                if (Number.isSafeInteger(data.size) && data.size > 0) sizeBytes = data.size;
+                                if (typeof data.name === "string" && data.name.trim()) fileName = data.name.trim();
+                            }
+                        } catch (_) {
+                            // Size/name lookup is best-effort.
+                        }
+                    }
+
+                    urlObj.pathname = urlObj.pathname.replace(/\/transform\/.*$/, "/transform/videomanifest");
+                    urlObj.searchParams.set("part", "index");
+                    urlObj.searchParams.set("format", "dash");
+                    return {
+                        manifestUrl: urlObj.toString(),
+                        fileName,
+                        sizeBytes,
+                    };
+                } catch (_) {
+                    return null;
+                }
+            },
+        });
+        const extracted = Array.isArray(results) ? results[0]?.result : null;
+        return extracted && extracted.manifestUrl ? extracted : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 async function routeActivePage() {
     const settings = await readSettings();
     if (!settings.token) throw new Error("Save the bridge token from ANIMUSVAULT Settings first.");
@@ -196,12 +268,33 @@ async function routeActivePage() {
     }
 
     const cookies = await cookieHeaderFor(url);
+    const userAgent = typeof navigator?.userAgent === "string" ? navigator.userAgent : "";
+
+    // View-only SharePoint / Microsoft Stream videos expose a DASH videomanifest
+    // via window.g_fileInfo. Extract and send it directly to yt-dlp + FFmpeg.
+    if (isSharePointVideoHost(url) && typeof tab?.id === "number") {
+        const extracted = await extractSharePointManifestFromTab(tab.id);
+        if (extracted?.manifestUrl) {
+            return sendToApp({
+                type: "sharepoint-manifest",
+                url: extracted.manifestUrl,
+                filename: extracted.fileName || tab.title || "SharePoint Video.mp4",
+                totalBytes: Number.isSafeInteger(extracted.sizeBytes) && extracted.sizeBytes > 0
+                    ? extracted.sizeBytes : 0,
+                cookies,
+                referer: url,
+                userAgent,
+                source: "sharepoint-view-only-dash",
+            }, settings.token);
+        }
+    }
+
     return sendToApp({
         type: "link",
         url,
         cookies,
         referer: url,
-        userAgent: typeof navigator?.userAgent === "string" ? navigator.userAgent : "",
+        userAgent,
         source: "popup-page-handoff",
     }, settings.token);
 }

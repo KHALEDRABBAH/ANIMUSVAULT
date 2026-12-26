@@ -1664,13 +1664,22 @@ class DownloadTask:
         if has_ffmpeg:
             ydl_opts["ffmpeg_location"] = ffmpeg_path
 
+        # View-only SharePoint/Stream DASH manifests download significantly faster
+        # with concurrent fragments and no playlist expansion.
+        from sharepoint import is_videomanifest_url, clean_videomanifest_url
+        target_ytdlp_url = self.url
+        if is_videomanifest_url(target_ytdlp_url):
+            target_ytdlp_url = clean_videomanifest_url(target_ytdlp_url)
+            ydl_opts["noplaylist"] = True
+            ydl_opts["concurrent_fragment_downloads"] = 4
+
         from authentication.browser_session import temp_netscape_cookiefile
         try:
-            with temp_netscape_cookiefile(cookie_header, self.url) as cookie_path:
+            with temp_netscape_cookiefile(cookie_header, target_ytdlp_url) as cookie_path:
                 if cookie_path:
                     ydl_opts["cookiefile"] = cookie_path
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(self.url, download=True)
+                    info = ydl.extract_info(target_ytdlp_url, download=True)
                     if info:
                         final_path = None
                     

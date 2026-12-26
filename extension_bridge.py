@@ -27,6 +27,7 @@ class ExtensionBridge(QThread):
     link_received = Signal(str, dict)  # url, headers/metadata
     download_received = Signal(str, dict, dict)  # url, HTTP headers, Chrome download metadata
     sharepoint_session_received = Signal(str, dict)  # active SharePoint page + user-approved cookies
+    sharepoint_manifest_received = Signal(str, dict, dict)  # view-only SharePoint DASH videomanifest
     
     def __init__(self, auth_token: str, port: int = 9898, parent=None):
         super().__init__(parent)
@@ -96,7 +97,7 @@ class ExtensionBridge(QThread):
                             "message": "ANIMUSVAULT bridge connected",
                         }))
                         continue
-                    if message_type not in ("download", "youtube", "link", "sharepoint-session"):
+                    if message_type not in ("download", "youtube", "link", "sharepoint-session", "sharepoint-manifest"):
                         await websocket.send(json.dumps({
                             "status": "error",
                             "message": "Unsupported message type",
@@ -145,6 +146,31 @@ class ExtensionBridge(QThread):
                         await websocket.send(json.dumps({
                             "status": "ok",
                             "message": "SharePoint session sent to ANIMUSVAULT",
+                        }))
+                        continue
+
+                    if message_type == "sharepoint-manifest":
+                        from sharepoint import is_videomanifest_url, clean_videomanifest_url
+                        filename = data.get("filename", "")
+                        total_size = data.get("totalBytes", 0)
+                        if (not is_videomanifest_url(url)
+                                or not isinstance(filename, str) or len(filename) > 2048
+                                or isinstance(total_size, bool)
+                                or not isinstance(total_size, int)
+                                or total_size < 0 or total_size > 2**63 - 1):
+                            await websocket.send(json.dumps({
+                                "status": "error",
+                                "message": "Invalid SharePoint video manifest.",
+                            }))
+                            continue
+                        cleaned_url = clean_videomanifest_url(url)
+                        self.sharepoint_manifest_received.emit(cleaned_url, headers, {
+                            "filename": filename,
+                            "total_size": total_size,
+                        })
+                        await websocket.send(json.dumps({
+                            "status": "ok",
+                            "message": "SharePoint video stream queued in ANIMUSVAULT",
                         }))
                         continue
 
