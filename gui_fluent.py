@@ -204,7 +204,10 @@ class MainWindow(FluentWorkbenchWindow):
             self.mgr.db.set_setting("auth_token", auth_token)
 
         # Start Browser Extension Bridge
-        self._bridge = ExtensionBridge(auth_token=auth_token, parent=self)
+        _ext_id = str(self.mgr.db.get_setting("chrome_extension_id", "") or "").strip()
+        self._bridge = ExtensionBridge(
+            auth_token=auth_token, parent=self,
+            allowed_extension_ids=[_ext_id] if _ext_id else None)
         self._bridge.link_received.connect(self._on_extension_link)
         self._bridge.download_received.connect(self._on_extension_download)
         self._bridge.sharepoint_session_received.connect(
@@ -966,10 +969,19 @@ class MainWindow(FluentWorkbenchWindow):
         summary = ", ".join(f"{n}× {k.replace('_', ' ')}" for k, n in kinds.items())
         self.status_bar.update_entry("status", text= f"Dropped: {summary}")
 
+    def _rotate_bridge_token(self) -> str:
+        """Generate, persist and live-apply a new bridge token."""
+        import secrets
+        new_token = secrets.token_urlsafe(32)
+        self.mgr.db.set_setting("auth_token", new_token)
+        self._bridge.rotate_token(new_token)
+        return new_token
+
     def _on_settings(self):
         d = SettingsDialog(
             self.mgr, self, scheduler=self._scheduler,
             theme_manager=self._theme_manager,
+            on_token_rotated=self._rotate_bridge_token,
         )
         d.exec_()
         self._sync_clipboard_monitoring()
@@ -2519,12 +2531,68 @@ class MainWindow(FluentWorkbenchWindow):
                                 "SharePoint sign-in was cancelled; no recording was queued."
                             )
                             continue
+                        def _try_sharepoint_view_only_dash(target_url, hdrs, suggested_name):
+                            """Fallback for view-only SharePoint recordings via g_fileInfo DASH manifest."""
+                            import requests as _req
+                            from sharepoint import (
+                                extract_manifest_from_html,
+                                extract_manifest_via_browser,
+                            )
+                            cookie_hdr = next(
+                                (v for k, v in (hdrs or {}).items() if k.lower() == "cookie"), ""
+                            )
+                            ua = next(
+                                (v for k, v in (hdrs or {}).items() if k.lower() == "user-agent"), ""
+                            )
+                            manifest_url = None
+                            try:
+                                req_hdrs = {"Accept": "text/html"}
+                                if cookie_hdr:
+                                    req_hdrs["Cookie"] = cookie_hdr
+                                if ua:
+                                    req_hdrs["User-Agent"] = ua
+                                resp = _req.get(target_url, headers=req_hdrs, timeout=20, allow_redirects=True)
+                                if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
+                                    manifest_url = extract_manifest_from_html(resp.text[:500_000])
+                            except Exception:
+                                manifest_url = None
+                            if not manifest_url:
+                                self.status_update_requested.emit(
+                                    "Direct download is blocked (view-only). Extracting SharePoint DASH stream…"
+                                )
+                                manifest_url = extract_manifest_via_browser(
+                                    target_url, cookie_header=cookie_hdr, user_agent=ua
+                                )
+                            if not manifest_url:
+                                return None
+                            save_dir_vo = get_auto_save_dir(suggested_name, self.mgr.db)
+                            base_vo, _ext_vo = os.path.splitext(suggested_name)
+                            tid_vo = self._queue_task(
+                                manifest_url,
+                                filename=suggested_name,
+                                total_size=0,
+                                engine="yt-dlp",
+                                ytdlp_quality="best",
+                                ytdlp_output_template=f"{base_vo or 'SharePoint Video'}.%(ext)s",
+                                save_dir=save_dir_vo,
+                                original_url=target_url,
+                                extra_headers=hdrs,
+                            )
+                            self.mgr.start_task(tid_vo)
+                            self.status_update_requested.emit(
+                                f"SharePoint view-only stream started: {suggested_name}"
+                            )
+                            return tid_vo
+
                         try:
                             try:
                                 size = _inspect_sharepoint_file(sharepoint_file, headers)
                             except PermissionError:
-                                # An expired saved session is common for Microsoft 365.
-                                # Remove it and ask for a fresh, user-authorized login once.
+                                # First check if the recording is simply view-only (/$value blocked
+                                # while the player DASH manifest is still authorized for this session).
+                                if _try_sharepoint_view_only_dash(url_str, headers, sharepoint_file.filename):
+                                    continue
+                                # Otherwise the saved session may be expired — re-prompt login once.
                                 from authentication import SessionStore
                                 SessionStore().delete(sharepoint_file.tenant_host)
                                 headers = _sharepoint_auth_headers(url_str, force_prompt=True)
@@ -2533,7 +2601,12 @@ class MainWindow(FluentWorkbenchWindow):
                                         "SharePoint sign-in was not completed; the recording was not added."
                                     )
                                     continue
-                                size = _inspect_sharepoint_file(sharepoint_file, headers)
+                                try:
+                                    size = _inspect_sharepoint_file(sharepoint_file, headers)
+                                except PermissionError:
+                                    if _try_sharepoint_view_only_dash(url_str, headers, sharepoint_file.filename):
+                                        continue
+                                    raise
                             save_dir = get_auto_save_dir(sharepoint_file.filename, self.mgr.db)
                             space = self._request_space_decision(
                                 sharepoint_file.filename, size, save_dir

@@ -213,7 +213,18 @@ class AddUrlsDialog(QDialog):
             return
 
         if len(entries) == 1 and entries[0].kind == InputKind.MEDIA_URL:
-            self._info.setText("YouTube video detected · ready to add to the download queue.")
+            from sharepoint import is_sharepoint_video_url
+            single_url = entries[0].url
+            if is_sharepoint_video_url(single_url):
+                self._info.setText(
+                    "SharePoint / Stream video detected · ready to extract with your browser session."
+                )
+            elif "youtube." in single_url.lower() or "youtu.be" in single_url.lower():
+                self._info.setText("YouTube video detected · ready to add to the download queue.")
+            else:
+                self._info.setText(
+                    "Video / audio link detected · ready to inspect formats and download."
+                )
         elif len(entries) == 1 and entries[0].kind == InputKind.PLAYLIST_URL:
             self._info.setText(
                 "Playlist detected · add it to open the video picker with the original order."
@@ -1491,11 +1502,13 @@ class SegmentMapWidget(QWidget):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, manager: DownloadManager, parent=None, scheduler=None, theme_manager=None):
+    def __init__(self, manager: DownloadManager, parent=None, scheduler=None,
+                 theme_manager=None, on_token_rotated=None):
         super().__init__(parent)
         self.mgr = manager
         self.scheduler = scheduler
         self.theme_manager = theme_manager
+        self._on_token_rotated = on_token_rotated
         self.setWindowTitle(_tr("Settings"))
         self.setMinimumWidth(560)
         self.setMinimumHeight(380)
@@ -1652,6 +1665,7 @@ class SettingsDialog(QDialog):
         h_token.addWidget(QLabel(_tr("Extension Auth Token:")))
         self.token_edit = QLineEdit()
         self.token_edit.setReadOnly(True)
+        self.token_edit.setEchoMode(QLineEdit.Password)
         self.token_edit.setText(self.mgr.db.get_setting("auth_token", ""))
         self.token_edit.setStyleSheet("background-color: #151619; color: #A09FA1; padding: 6px 8px; border: 1px solid #3B3C42; border-radius: 7px;")
         h_token.addWidget(self.token_edit)
@@ -1659,6 +1673,37 @@ class SettingsDialog(QDialog):
         btn_copy = QPushButton("Copy")
         btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.token_edit.text()))
         h_token.addWidget(btn_copy)
+
+        btn_show = QPushButton("Show")
+        def _toggle_token_visibility():
+            hidden = self.token_edit.echoMode() == QLineEdit.Password
+            self.token_edit.setEchoMode(
+                QLineEdit.Normal if hidden else QLineEdit.Password)
+            btn_show.setText("Hide" if hidden else "Show")
+        btn_show.clicked.connect(_toggle_token_visibility)
+        h_token.addWidget(btn_show)
+
+        if self._on_token_rotated is not None:
+            btn_rotate = QPushButton("Rotate")
+            btn_rotate.setToolTip(
+                "Generate a new bridge token. The browser extension will "
+                "stop connecting until the new token is pasted into it.")
+            def _rotate_token():
+                from PySide6.QtWidgets import QMessageBox
+                answer = QMessageBox.question(
+                    self, "Rotate bridge token",
+                    "Generate a new bridge token? The old token stops "
+                    "working immediately, and the browser extension will "
+                    "need the new token pasted into it.")
+                if answer != QMessageBox.Yes:
+                    return
+                new_token = self._on_token_rotated()
+                self.token_edit.setText(new_token)
+                QMessageBox.information(
+                    self, "Bridge token rotated",
+                    "Copy the new token into the browser extension popup.")
+            btn_rotate.clicked.connect(_rotate_token)
+            h_token.addWidget(btn_rotate)
         lay.addLayout(h_token)
 
         self.clipboard_watch_cb = QCheckBox(_tr("Detect copied download links"))

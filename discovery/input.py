@@ -133,9 +133,18 @@ def _is_youtube_video_url(url: str) -> bool:
         return False
 
 
+def _is_sharepoint_video_url(url: str) -> bool:
+    """Recognize SharePoint / Microsoft Stream video URLs (stream.aspx, /:v:/, videomanifest)."""
+    try:
+        from sharepoint import is_sharepoint_video_url
+        return is_sharepoint_video_url(url)
+    except Exception:
+        return False
+
+
 def _is_media_url(url: str) -> bool:
     """Recognize major social/video/audio URLs for yt-dlp resolution."""
-    if _is_youtube_video_url(url):
+    if _is_youtube_video_url(url) or _is_sharepoint_video_url(url):
         return True
     try:
         parsed = urlsplit(url)

@@ -244,3 +244,40 @@ def test_sharepoint_manifest_uses_concurrent_fragments_in_ytdlp(tmp_path, monkey
     assert captured["noplaylist"] is True
     assert captured["_called_url"].endswith("format=dash")
 
+
+def test_sharepoint_stream_and_share_urls_detected_and_parsed():
+    from sharepoint import (
+        is_sharepoint_video_url,
+        parse_stream_url,
+        transform_url_to_videomanifest,
+        extract_manifest_from_html,
+    )
+
+    stream_url = (
+        "https://contoso.sharepoint.com/sites/Ai-machine/_layouts/15/stream.aspx"
+        "?id=%2Fsites%2FAi%2Dmachine%2FShared%20Documents%2FR5%20%20Machine%20Learning%20Engineer"
+        "%2FGIZ5%5FAIS2%5FS5%2FMeeting%20Recording%2Emp4"
+        "&share=DUMMY_SHARE_TOKEN&referrer=StreamWebApp%2EWeb"
+    )
+    assert is_sharepoint_video_url(stream_url) is True
+    assert detect_input_kind(stream_url) == InputKind.MEDIA_URL
+    parsed = parse_stream_url(stream_url)
+    assert parsed is not None
+    assert parsed.filename == "Meeting Recording.mp4"
+    assert parsed.tenant_host == "contoso.sharepoint.com"
+
+    share_link = "https://contoso.sharepoint.com/:v:/s/Ai-machine/DUMMY_ID?e=abcd"
+    assert is_sharepoint_video_url(share_link) is True
+    assert detect_input_kind(share_link) == InputKind.MEDIA_URL
+
+    t_url = "https://northeurope1-mediap.svc.ms/transform/thumbnail?provider=spo&docid=https%3A%2F%2Fcontoso.sharepoint.com%2Fitem"
+    manifest = transform_url_to_videomanifest(t_url)
+    assert manifest is not None
+    assert "/transform/videomanifest" in manifest
+    assert "part=index" in manifest
+    assert manifest.endswith("format=dash")
+
+    html = f'<script>window.g_fileInfo = {{".transformUrl": "{t_url.replace("/", "\\/")}"}};</script>'
+    assert extract_manifest_from_html(html) == manifest
+
+
