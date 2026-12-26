@@ -43,7 +43,7 @@
         <div><h1>ANIMUSVAULT</h1><div class="tagline">BROWSER BRIDGE</div></div>
     </div>
 
-    <p class="intro">Send Chrome downloads to ANIMUSVAULT, or use the download button shown on YouTube videos.</p>
+    <p class="intro">Send Chrome downloads to ANIMUSVAULT, or send any active page (YouTube, Facebook, Instagram, Drive, etc.) with your browser session.</p>
 
     <label for="token">Bridge token</label>
     <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="Paste the token from app Settings">
@@ -58,8 +58,9 @@
         <button id="testBtn" type="button">Test connection</button>
         <button id="saveBtn" type="button">Save settings</button>
     </div>
+    <button id="sendPageBtn" type="button" style="width:100%;margin-top:9px;border:1px solid #d34550;color:#fff;background:linear-gradient(135deg,#a51f2c,#7b141e);">Download current page (with session)</button>
     <button id="shareSessionBtn" type="button">Send current SharePoint session</button>
-    <p class="hint">After signing in to a recording in your default browser, click this to let ANIMUSVAULT use that session for the download.</p>
+    <p class="hint">Works on any site — sends the active tab URL and your signed-in cookies directly to ANIMUSVAULT.</p>
     <div id="status" role="status" aria-live="polite"></div>
 
     <script src="popup.js"></script>

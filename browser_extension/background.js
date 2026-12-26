@@ -182,6 +182,30 @@ async function routeYouTubeVideo(request, sender) {
     }, settings.token);
 }
 
+async function routeActivePage() {
+    const settings = await readSettings();
+    if (!settings.token) throw new Error("Save the bridge token from ANIMUSVAULT Settings first.");
+
+    const tabs = await new Promise((resolve) => {
+        chrome.tabs.query({ active: true, currentWindow: true }, resolve);
+    });
+    const tab = Array.isArray(tabs) ? tabs[0] : null;
+    const url = typeof tab?.url === "string" ? tab.url : "";
+    if (!isHttpUrl(url)) {
+        throw new Error("Open an http(s) webpage first.");
+    }
+
+    const cookies = await cookieHeaderFor(url);
+    return sendToApp({
+        type: "link",
+        url,
+        cookies,
+        referer: url,
+        userAgent: typeof navigator?.userAgent === "string" ? navigator.userAgent : "",
+        source: "popup-page-handoff",
+    }, settings.token);
+}
+
 async function testConnection(token) {
     return sendToApp({ type: "ping" }, typeof token === "string" ? token.trim() : "");
 }
@@ -190,6 +214,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request?.type === "ANIMUSVAULT_TEST_CONNECTION") {
         testConnection(request.token).then(
             (result) => sendResponse({ ok: true, message: result.message || "Connected to ANIMUSVAULT." }),
+            (error) => sendResponse({ ok: false, message: error.message }),
+        );
+        return true;
+    }
+
+    if (request?.type === "ANIMUSVAULT_SEND_ACTIVE_PAGE") {
+        routeActivePage().then(
+            (result) => sendResponse({ ok: true, message: result.message || "Page sent to ANIMUSVAULT." }),
             (error) => sendResponse({ ok: false, message: error.message }),
         );
         return true;

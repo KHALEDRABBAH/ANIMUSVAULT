@@ -738,12 +738,17 @@ class MainWindow(FluentWorkbenchWindow):
             )
             return
 
-        # multi-entry input (e.g. a Metalink that expands to many files) or
+        # multi-entry input (e.g. a Metalink that expands to many files), cloud
+        # storage / file-host pages (Drive, Dropbox, OneDrive, etc.), or
         # anything needing resolution/discovery goes through the normal flow
-        if len(entries) > 1 or entry.kind in (InputKind.MAGNET, InputKind.TORRENT_FILE,
-                                              InputKind.METALINK_FILE, InputKind.WEBPAGE_URL,
-                                              InputKind.PLAYLIST_URL, InputKind.MEDIA_URL):
-            self._resolve_and_add(entries, "best")
+        # while keeping the browser's authorized session headers.
+        from discovery.input import _is_cloud_or_file_host_url
+        if len(entries) > 1 or _is_cloud_or_file_host_url(url) or entry.kind in (
+            InputKind.MAGNET, InputKind.TORRENT_FILE,
+            InputKind.METALINK_FILE, InputKind.WEBPAGE_URL,
+            InputKind.PLAYLIST_URL, InputKind.MEDIA_URL,
+        ):
+            self._resolve_and_add(entries, "best", extra_headers=headers, start_immediately=True)
             self.status_bar.update_entry("status", text=
                                          f"Extension: {entry.kind.replace('_', ' ')} received")
             return
@@ -2257,54 +2262,122 @@ class MainWindow(FluentWorkbenchWindow):
                     response.close()
                 session.close()
 
-        def _run_discovery(page_url):
-            """Section 5: analyze a webpage and let the user pick resources."""
+        def _merge_saved_session_headers(target_url: str, base_headers: Optional[dict]) -> Optional[dict]:
+            """Attach a saved user-authorized SessionStore cookie when none was supplied."""
+            merged = dict(base_headers) if base_headers else {}
+            has_cookie = any(k.lower() == "cookie" and v for k, v in merged.items())
+            if has_cookie:
+                return merged or None
+            try:
+                from urllib.parse import urlsplit
+                from authentication import SessionStore
+                host = (urlsplit(target_url).hostname or "").lower().rstrip(".")
+                if not host:
+                    return merged or None
+                store = SessionStore()
+                candidates = [host]
+                if host.startswith("www."):
+                    candidates.append(host[4:])
+                parts = host.split(".")
+                if len(parts) > 2:
+                    candidates.append(".".join(parts[-2:]))
+                for dom in candidates:
+                    sess = store.get(dom)
+                    if sess and sess.cookies:
+                        merged["Cookie"] = sess.cookie_header()
+                        if sess.user_agent and not any(k.lower() == "user-agent" for k in merged):
+                            merged["User-Agent"] = sess.user_agent
+                        break
+            except Exception:
+                pass
+            return merged or None
+
+        def _parse_cookie_dict(hdrs: Optional[dict]) -> dict:
+            cookies = {}
+            if not hdrs:
+                return cookies
+            raw = next((v for k, v in hdrs.items() if k.lower() == "cookie"), "")
+            for part in (raw or "").split(";"):
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    cookies[k.strip()] = v.strip()
+            return cookies
+
+        def _run_discovery(page_url, page_headers=None):
+            """Section 5: analyze a webpage and let the user pick resources.
+
+            Returns a ResolvedLink if static discovery found nothing but yt-dlp
+            successfully extracted media from the page (supporting 1,800+ sites).
+            """
             from discovery.engine import DiscoveryEngine
             from downloader import _validate_url
+            from link_resolver import LinkResolver
             self.status_update_requested.emit(f"Analyzing page: {redact_url(page_url)}…")
+            init_cookies = _parse_cookie_dict(page_headers)
+            result = None
             try:
-                engine = DiscoveryEngine(url_validator=_validate_url)
+                engine = DiscoveryEngine(url_validator=_validate_url, cookies=init_cookies or None)
                 result = engine.analyze(page_url, probe_sizes=True)
             except Exception as e:
                 logger.error("Discovery failed for %s: %s", redact_url(page_url), redact_text_urls(str(e)))
-                return
 
             # Section 9: authenticate (only when actually required) and retry
-            auth_headers = _authenticate(page_url, result)
+            auth_headers = _authenticate(page_url, result) if result is not None else None
+            effective_headers = dict(page_headers or {})
+            if auth_headers:
+                effective_headers.update(auth_headers)
             if auth_headers is not None:
                 try:
-                    cookies = {}
-                    if "Cookie" in auth_headers:
-                        for part in auth_headers["Cookie"].split(";"):
-                            if "=" in part:
-                                k, v = part.split("=", 1)
-                                cookies[k.strip()] = v
-                    engine = DiscoveryEngine(url_validator=_validate_url,
-                                             cookies=cookies)
+                    cookies = _parse_cookie_dict(effective_headers)
+                    engine = DiscoveryEngine(url_validator=_validate_url, cookies=cookies)
                     result = engine.analyze(page_url, probe_sizes=True)
                 except Exception as e:
                     logger.error("Authenticated discovery failed for %s: %s",
                                  redact_url(page_url), redact_text_urls(str(e)))
 
-            if not result.downloadable:
+            if not result or not result.downloadable:
+                # Universal fallback 1: try yt-dlp (supports 1,800+ video/audio sites & embeds)
+                try:
+                    self.status_update_requested.emit(f"Checking media extractors for {redact_url(page_url)}…")
+                    yt_res = LinkResolver(headers=effective_headers or None)._try_ytdlp(page_url)
+                    if yt_res is not None:
+                        return yt_res
+                except Exception as e:
+                    logger.debug("yt-dlp fallback failed for %s: %s",
+                                 redact_url(page_url), redact_text_urls(str(e)))
+
+                # Universal fallback 2: Playwright network observation for JS-loaded files/streams
+                try:
+                    self.status_update_requested.emit(f"Scanning rendered page: {redact_url(page_url)}…")
+                    cookies = _parse_cookie_dict(effective_headers)
+                    engine = DiscoveryEngine(url_validator=_validate_url, cookies=cookies or None)
+                    result = engine.analyze(page_url, allow_browser=True, probe_sizes=True)
+                except Exception as e:
+                    logger.debug("Browser discovery fallback failed for %s: %s",
+                                 redact_url(page_url), redact_text_urls(str(e)))
+
+            if not result or not result.downloadable:
                 self.status_update_requested.emit(
-                    f"No downloadable resources found on {redact_url(page_url)}…")
-                return
+                    f"No downloadable resources found on {redact_url(page_url)}…"
+                )
+                return None
             # Ask the user on the GUI thread (blocking this worker until answered)
             query = {"result": result, "event": threading.Event(), "selected": [],
-                     "auth_headers": auth_headers}
+                     "auth_headers": effective_headers or None}
             self.discovery_query_requested.emit(query)
             if not query["event"].wait(600):
-                return
+                return None
             for res in query["selected"]:
                 try:
-                    _add_discovered(res, headers=auth_headers)
+                    _add_discovered(res, headers=effective_headers or None)
                 except Exception as e:
                     logger.error("Error adding discovered resource %s: %s",
                                  redact_url(res.url), redact_text_urls(str(e)))
             if query["selected"]:
                 self.status_update_requested.emit(
-                    f"Added {len(query['selected'])} resource(s) from page")
+                    f"Added {len(query['selected'])} resource(s) from page"
+                )
+            return None
 
         def worker():
             from link_resolver import LinkResolver
@@ -2406,64 +2479,94 @@ class MainWindow(FluentWorkbenchWindow):
                         )
                         continue
 
-                    # Section 5/6: webpages go straight to discovery — the
-                    # resolver must NOT run first because it can launch
-                    # Playwright for browser-required domains before the
-                    # user has even chosen what to download from the page.
-                    if kind == InputKind.WEBPAGE_URL:
-                        _run_discovery(url_str)
-                        continue
+                    req_headers = _merge_saved_session_headers(url_str, extra_headers)
+                    url_resolver = LinkResolver(headers=req_headers) if req_headers != extra_headers else resolver
 
-                    result = resolver.resolve(url_str)
-                    if kind == InputKind.MEDIA_URL:
-                        if result.engine != "yt-dlp" or not result.metadata.get("formats"):
+                    # Section 5/6: webpages go to discovery first; if static
+                    # discovery finds nothing, _run_discovery falls back to
+                    # yt-dlp (1,800+ sites) and Playwright network observation.
+                    if kind == InputKind.WEBPAGE_URL:
+                        fallback_media = _run_discovery(url_str, page_headers=req_headers)
+                        if fallback_media is None:
+                            continue
+                        result = fallback_media
+                        kind = InputKind.PLAYLIST_URL if result.is_playlist else InputKind.MEDIA_URL
+                    else:
+                        result = url_resolver.resolve(url_str)
+
+                    if kind == InputKind.MEDIA_URL and not result.is_playlist:
+                        if result.engine == "yt-dlp" and result.metadata.get("formats"):
+                            save = get_auto_save_dir(result.filename or "video.mp4", self.mgr.db)
+                            query = {
+                                "result": result,
+                                "default_quality": self.mgr.db.get_setting("video_default_quality", "ask"),
+                                "save_dir": save,
+                                "event": threading.Event(),
+                                "selection": None,
+                            }
+                            self.video_selection_requested.emit(query)
+                            if not query["event"].wait(600):
+                                self.status_update_requested.emit("Video format selection timed out.")
+                                continue
+                            selection = query["selection"]
+                            if not selection:
+                                self.status_update_requested.emit("Video was not queued.")
+                                continue
+                            save = self._request_space_decision(
+                                selection["filename"], selection.get("size") or result.size,
+                                selection["save_dir"],
+                            )
+                            if save["action"] == "cancel":
+                                self.status_update_requested.emit("Video was not added.")
+                                continue
+                            task_id = self._queue_task(
+                                result.original_url,
+                                filename=selection["filename"],
+                                total_size=selection.get("size") or result.size,
+                                engine="yt-dlp",
+                                ytdlp_quality=selection["quality"],
+                                ytdlp_format_selector=selection["selector"],
+                                ytdlp_output_template=selection["output_template"],
+                                save_dir=save["save_dir"],
+                                original_url=result.original_url,
+                                extra_headers=req_headers,
+                                deferred=save["action"] == "later",
+                                allow_insufficient_space=save["allow_insufficient"],
+                            )
+                            if start_immediately and save["action"] == "download":
+                                self.mgr.start_task(task_id)
                             self.status_update_requested.emit(
-                                "Could not inspect video formats. The video was not queued; check the link and try again."
+                                "Video added to the queue with the selected format."
                             )
                             continue
-                        save = get_auto_save_dir(result.filename or "video.mp4", self.mgr.db)
-                        query = {
-                            "result": result,
-                            "default_quality": self.mgr.db.get_setting("video_default_quality", "ask"),
-                            "save_dir": save,
-                            "event": threading.Event(),
-                            "selection": None,
-                        }
-                        self.video_selection_requested.emit(query)
-                        if not query["event"].wait(600):
-                            self.status_update_requested.emit("Video format selection timed out.")
+                        elif result.engine == "yt-dlp":
+                            fn = result.filename or "video.mp4"
+                            save = get_auto_save_dir(fn, self.mgr.db)
+                            space = self._request_space_decision(fn, result.size, save)
+                            if space["action"] == "cancel":
+                                self.status_update_requested.emit("Video was not added.")
+                                continue
+                            task_id = self._queue_task(
+                                result.original_url,
+                                filename=fn,
+                                total_size=result.size,
+                                engine="yt-dlp",
+                                ytdlp_quality=quality,
+                                save_dir=space["save_dir"],
+                                original_url=result.original_url,
+                                extra_headers=req_headers,
+                                deferred=space["action"] == "later",
+                                allow_insufficient_space=space["allow_insufficient"],
+                            )
+                            if start_immediately and space["action"] == "download":
+                                self.mgr.start_task(task_id)
+                            self.status_update_requested.emit("Media added to the queue.")
                             continue
-                        selection = query["selection"]
-                        if not selection:
-                            self.status_update_requested.emit("Video was not queued.")
+                        elif result.engine not in ("requests", "scraper", "redirect"):
+                            self.status_update_requested.emit(
+                                "Could not extract media. If this link requires sign-in (e.g. Facebook/Instagram), open it in Chrome and click 'Download current page (with session)' in the extension."
+                            )
                             continue
-                        save = self._request_space_decision(
-                            selection["filename"], selection.get("size") or result.size,
-                            selection["save_dir"],
-                        )
-                        if save["action"] == "cancel":
-                            self.status_update_requested.emit("Video was not added.")
-                            continue
-                        task_id = self._queue_task(
-                            result.original_url,
-                            filename=selection["filename"],
-                            total_size=selection.get("size") or result.size,
-                            engine="yt-dlp",
-                            ytdlp_quality=selection["quality"],
-                            ytdlp_format_selector=selection["selector"],
-                            ytdlp_output_template=selection["output_template"],
-                            save_dir=save["save_dir"],
-                            original_url=result.original_url,
-                            extra_headers=extra_headers,
-                            deferred=save["action"] == "later",
-                            allow_insufficient_space=save["allow_insufficient"],
-                        )
-                        if start_immediately and save["action"] == "download":
-                            self.mgr.start_task(task_id)
-                        self.status_update_requested.emit(
-                            "Video added to the queue with the selected format."
-                        )
-                        continue
                     if kind == InputKind.PLAYLIST_URL and not result.is_playlist:
                         self.status_update_requested.emit(
                             "Couldn't load this playlist's videos. Check the playlist link and yt-dlp connection."
@@ -2616,7 +2719,7 @@ class MainWindow(FluentWorkbenchWindow):
                             total_size=result.size, engine=result.engine,
                             ytdlp_quality=quality, save_dir=space["save_dir"],
                             original_url=url_str,
-                            extra_headers=extra_headers,
+                            extra_headers=req_headers,
                             expected_checksum=checksum or None,
                             checksum_algo=checksum_algo,
                             deferred=space["action"] == "later",

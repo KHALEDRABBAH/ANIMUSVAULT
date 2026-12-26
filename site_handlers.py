@@ -1,12 +1,17 @@
 """
-Site specific handlers for extracting direct links from known hosts.
+Site specific handlers for extracting direct links from known cloud storage
+and file-hosting services (Google Drive, Dropbox, OneDrive, GitHub,
+HuggingFace, MediaFire, Pixeldrain, Gofile, Sendspace, FileDitch).
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from typing import Optional, List
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlsplit, urlunsplit
+
 import requests
 from bs4 import BeautifulSoup
 from integrity import redact_text_urls
@@ -20,17 +25,192 @@ SESSION_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+
 class BaseSiteHandler:
     domains: List[str] = []
 
     @classmethod
     def matches(cls, url: str) -> bool:
-        from urllib.parse import urlparse
-        host = urlparse(url).hostname or ""
-        return any(d in host for d in cls.domains)
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+        return any(host == d or host.endswith("." + d) for d in cls.domains)
 
     def extract(self, url: str, session: requests.Session) -> Optional[str]:
         raise NotImplementedError
+
+
+class GoogleDriveHandler(BaseSiteHandler):
+    """Extract direct download URLs from Google Drive and Google Docs/Sheets/Slides.
+
+    Handles:
+      - drive.google.com/file/d/<ID>/view
+      - drive.google.com/open?id=<ID>
+      - drive.google.com/uc?id=<ID>
+      - drive.usercontent.google.com/download?id=<ID>
+      - docs.google.com/{document,spreadsheets,presentation}/d/<ID>
+      - Large-file virus-scan confirmation pages (parses #download-form inputs)
+    """
+
+    domains = ["drive.google.com", "drive.usercontent.google.com", "docs.google.com"]
+
+    _FILE_ID_RE = re.compile(r"/file/d/([a-zA-Z0-9_-]{10,})")
+    _DOCS_RE = re.compile(r"/(document|spreadsheets|presentation)/d/([a-zA-Z0-9_-]{10,})")
+    _DOCS_EXPORT_FORMAT = {
+        "document": "docx",
+        "spreadsheets": "xlsx",
+        "presentation": "pptx",
+    }
+
+    @classmethod
+    def matches(cls, url: str) -> bool:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host in ("drive.google.com", "drive.usercontent.google.com"):
+            return True
+        if host == "docs.google.com":
+            return bool(cls._DOCS_RE.search(parsed.path or ""))
+        return False
+
+    @classmethod
+    def extract_file_id(cls, url: str) -> Optional[str]:
+        parsed = urlsplit(url)
+        match = cls._FILE_ID_RE.search(parsed.path or "")
+        if match:
+            return match.group(1)
+        qs = parse_qs(parsed.query)
+        file_id = (qs.get("id") or [""])[0].strip()
+        if file_id and re.fullmatch(r"[a-zA-Z0-9_-]{10,}", file_id):
+            return file_id
+        return None
+
+    def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+
+        # Google Docs / Sheets / Slides -> official export endpoint
+        if host == "docs.google.com":
+            doc_match = self._DOCS_RE.search(parsed.path or "")
+            if not doc_match:
+                return None
+            doc_type, doc_id = doc_match.group(1), doc_match.group(2)
+            fmt = self._DOCS_EXPORT_FORMAT.get(doc_type, "pdf")
+            return f"https://docs.google.com/{doc_type}/d/{doc_id}/export?format={fmt}"
+
+        file_id = self.extract_file_id(url)
+        if not file_id:
+            return None
+
+        # Primary direct endpoint (bypasses legacy redirect for most files)
+        candidate = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+        try:
+            resp = session.get(candidate, headers=SESSION_HEADERS, stream=True, allow_redirects=True, timeout=20)
+            ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            cd = resp.headers.get("content-disposition", "")
+            if "attachment" in cd or (ct and ct != "text/html"):
+                final_url = str(resp.url)
+                resp.close()
+                return final_url
+
+            # Large files or unconfirmed downloads return an HTML confirmation form
+            html = resp.text[:250_000]
+            resp.close()
+            confirmed = self._parse_confirmation_form(html, str(resp.url))
+            if confirmed:
+                return confirmed
+        except Exception as e:
+            logger.warning("[GDRIVE] %s", redact_text_urls(str(e)))
+        return candidate
+
+    @staticmethod
+    def _parse_confirmation_form(html: str, base_url: str) -> Optional[str]:
+        soup = BeautifulSoup(html, "html.parser")
+        form = soup.select_one("form#download-form, form[action*='download']")
+        if not form or not form.get("action"):
+            return None
+        action = urljoin(base_url, str(form["action"]))
+        params = {}
+        for inp in form.select("input[name]"):
+            name = inp.get("name")
+            if name:
+                params[str(name)] = str(inp.get("value", ""))
+        if not params:
+            return None
+        parts = urlsplit(action)
+        existing_qs = parse_qs(parts.query, keep_blank_values=True)
+        merged = {k: v[-1] for k, v in existing_qs.items()}
+        merged.update(params)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), ""))
+
+
+class DropboxHandler(BaseSiteHandler):
+    """Convert Dropbox share links (/s/..., /scl/fi/...) into direct downloads."""
+
+    domains = ["dropbox.com"]
+
+    def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        parts = urlsplit(url)
+        qs = parse_qs(parts.query, keep_blank_values=True)
+        flat = {k: v[-1] for k, v in qs.items() if k.lower() != "raw"}
+        flat["dl"] = "1"
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(flat), ""))
+
+
+class OneDriveHandler(BaseSiteHandler):
+    """Convert OneDrive share links (1drv.ms / onedrive.live.com) to direct downloads."""
+
+    domains = ["onedrive.live.com", "1drv.ms"]
+
+    @staticmethod
+    def _encode_share_url(share_url: str) -> str:
+        encoded = base64.urlsafe_b64encode(share_url.encode("utf-8")).decode("ascii").rstrip("=")
+        return f"https://api.onedrive.com/v1.0/shares/u!{encoded}/root/content"
+
+    def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if host == "onedrive.live.com" and "/download" in (parts.path or "").lower():
+            return url
+        return self._encode_share_url(url)
+
+
+class GitHubHandler(BaseSiteHandler):
+    """Convert GitHub /blob/ file pages into raw.githubusercontent.com direct URLs."""
+
+    domains = ["github.com"]
+    _BLOB_RE = re.compile(r"^/([^/]+)/([^/]+)/blob/(.+)$")
+
+    @classmethod
+    def matches(cls, url: str) -> bool:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        return host == "github.com" and bool(cls._BLOB_RE.match(parsed.path or ""))
+
+    def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        parsed = urlsplit(url)
+        match = self._BLOB_RE.match(parsed.path or "")
+        if not match:
+            return None
+        owner, repo, rest = match.group(1), match.group(2), match.group(3)
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/{rest}"
+
+
+class HuggingFaceHandler(BaseSiteHandler):
+    """Convert HuggingFace /blob/ pages into direct /resolve/ download URLs."""
+
+    domains = ["huggingface.co"]
+
+    @classmethod
+    def matches(cls, url: str) -> bool:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        return (host == "huggingface.co" or host.endswith(".huggingface.co")) and "/blob/" in (parsed.path or "")
+
+    def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        parts = urlsplit(url)
+        new_path = parts.path.replace("/blob/", "/resolve/", 1)
+        qs = parse_qs(parts.query, keep_blank_values=True)
+        flat = {k: v[-1] for k, v in qs.items()}
+        flat.setdefault("download", "true")
+        return urlunsplit((parts.scheme, parts.netloc, new_path, urlencode(flat), ""))
 
 
 class MediafireHandler(BaseSiteHandler):
@@ -47,6 +227,7 @@ class MediafireHandler(BaseSiteHandler):
             logger.warning("[MEDIAFIRE] %s", redact_text_urls(str(e)))
         return None
 
+
 class PixeldrainHandler(BaseSiteHandler):
     domains = ["pixeldrain.com"]
 
@@ -55,6 +236,7 @@ class PixeldrainHandler(BaseSiteHandler):
         if match:
             return f"https://pixeldrain.com/api/file/{match.group(1)}?download"
         return None
+
 
 class GofileHandler(BaseSiteHandler):
     domains = ["gofile.io"]
@@ -65,8 +247,12 @@ class GofileHandler(BaseSiteHandler):
             return None
         content_id = match.group(1)
         try:
-            token_resp = session.get("https://api.gofile.io/accounts", timeout=10)
-            token = token_resp.json().get("data", {}).get("token", "")
+            # Gofile v2 API creates guest accounts via POST; fall back to GET if needed.
+            token_resp = session.post("https://api.gofile.io/accounts", headers=SESSION_HEADERS, timeout=10)
+            token = (token_resp.json().get("data") or {}).get("token", "")
+            if not token:
+                token_resp = session.get("https://api.gofile.io/accounts", headers=SESSION_HEADERS, timeout=10)
+                token = (token_resp.json().get("data") or {}).get("token", "")
             api = session.get(
                 f"https://api.gofile.io/contents/{content_id}?wt=4fd6sg89d7s6",
                 headers={"Authorization": f"Bearer {token}", **SESSION_HEADERS},
@@ -80,6 +266,7 @@ class GofileHandler(BaseSiteHandler):
         except Exception as e:
             logger.warning("[GOFILE] %s", redact_text_urls(str(e)))
         return None
+
 
 class SendspaceHandler(BaseSiteHandler):
     domains = ["sendspace.com"]
@@ -95,6 +282,7 @@ class SendspaceHandler(BaseSiteHandler):
             logger.warning("[SENDSPACE] %s", redact_text_urls(str(e)))
         return None
 
+
 class FileDitchHandler(BaseSiteHandler):
     domains = ["fileditch.com"]
 
@@ -109,11 +297,16 @@ class FileDitchHandler(BaseSiteHandler):
             logger.warning("[FILEDITCH] %s", redact_text_urls(str(e)))
         return None
 
+
 SITE_HANDLERS: List[BaseSiteHandler] = [
+    GoogleDriveHandler(),
+    DropboxHandler(),
+    OneDriveHandler(),
+    GitHubHandler(),
+    HuggingFaceHandler(),
     MediafireHandler(),
     PixeldrainHandler(),
     GofileHandler(),
     SendspaceHandler(),
     FileDitchHandler(),
 ]
-

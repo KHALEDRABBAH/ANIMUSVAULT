@@ -63,8 +63,12 @@ _DIRECT_EXTS = {
     "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
     "exe", "msi", "apk", "dmg", "deb", "rpm",
     "jpg", "jpeg", "png", "gif", "webp", "svg", "bmp",
-    "txt", "csv", "json", "m3u8", "mpd", "torrent", "metalink",
+    "txt", "csv", "json", "torrent", "metalink",
 }
+
+# Streaming manifests should be handled by yt-dlp + FFmpeg rather than saved
+# as tiny raw playlist text files.
+_STREAM_MANIFEST_EXTS = {"m3u8", "mpd"}
 
 _PLAYLIST_HINTS = ("playlist?list=", "/playlist", "&list=")
 _YOUTUBE_HOSTS = {
@@ -72,6 +76,41 @@ _YOUTUBE_HOSTS = {
     "youtu.be", "www.youtu.be", "youtube-nocookie.com",
     "www.youtube-nocookie.com",
 }
+
+# Domains whose pages are universally media/video/audio targets for yt-dlp.
+_UNIVERSAL_MEDIA_HOSTS = {
+    "fb.watch", "www.fb.watch",
+    "vm.tiktok.com", "vt.tiktok.com",
+    "v.redd.it",
+    "vimeo.com", "www.vimeo.com", "player.vimeo.com",
+    "twitch.tv", "www.twitch.tv", "m.twitch.tv", "clips.twitch.tv",
+    "dailymotion.com", "www.dailymotion.com", "dai.ly",
+    "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com",
+    "rumble.com", "www.rumble.com",
+    "kick.com", "www.kick.com",
+    "loom.com", "www.loom.com",
+    "streamable.com", "www.streamable.com",
+    "bilibili.com", "www.bilibili.com", "b23.tv",
+    "mixcloud.com", "www.mixcloud.com",
+    "pin.it",
+    "vkvideo.ru", "www.vkvideo.ru",
+}
+
+# Cloud storage & file-host domains handled directly by LinkResolver / SITE_HANDLERS
+# rather than static HTML webpage discovery.
+_FILE_HOST_DOMAINS = (
+    "drive.google.com", "drive.usercontent.google.com",
+    "dropbox.com", "dl.dropboxusercontent.com",
+    "onedrive.live.com", "1drv.ms",
+    "mediafire.com", "pixeldrain.com", "gofile.io",
+    "sendspace.com", "fileditch.com", "krakenfiles.com",
+    "mega.nz", "datanodes.to", "1fichier.com", "uploadhaven.com",
+    "workupload.com", "qiwi.gg", "buzzheavier.com",
+)
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
 
 
 def _is_youtube_video_url(url: str) -> bool:
@@ -92,6 +131,94 @@ def _is_youtube_video_url(url: str) -> bool:
         )
     except (TypeError, ValueError):
         return False
+
+
+def _is_media_url(url: str) -> bool:
+    """Recognize major social/video/audio URLs for yt-dlp resolution."""
+    if _is_youtube_video_url(url):
+        return True
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        path = (parsed.path or "").lower()
+        query = (parsed.query or "").lower()
+    except (TypeError, ValueError):
+        return False
+
+    if not host:
+        return False
+    if host in _UNIVERSAL_MEDIA_HOSTS:
+        return True
+    if host.endswith(".bandcamp.com") and ("/track/" in path or "/album/" in path):
+        return True
+    # Facebook videos, reels, watch, stories, shares
+    if _host_matches(host, "facebook.com") or _host_matches(host, "fb.com"):
+        return any(
+            marker in path for marker in (
+                "/watch", "/reel/", "/reels/", "/videos/", "/video/",
+                "/share/v/", "/share/r/", "/stories/", "/posts/",
+                "/video.php", "/story.php", "/permalink.php",
+            )
+        ) or ("v=" in query and "/watch" in path)
+    # Instagram reels, posts, TV, stories
+    if _host_matches(host, "instagram.com") or _host_matches(host, "instagr.am"):
+        return any(
+            marker in path for marker in ("/reel/", "/reels/", "/p/", "/tv/", "/stories/")
+        )
+    # TikTok videos / photos
+    if _host_matches(host, "tiktok.com"):
+        return any(marker in path for marker in ("/video/", "/photo/", "/t/"))
+    # X / Twitter posts, broadcasts, spaces (keep generic x.com paths as webpage)
+    if _host_matches(host, "twitter.com") or _host_matches(host, "x.com") or host in ("vxtwitter.com", "fxtwitter.com"):
+        return any(marker in path for marker in ("/status/", "/statuses/", "/i/broadcasts/", "/i/spaces/"))
+    # Reddit posts / shared videos
+    if _host_matches(host, "reddit.com") or host == "redd.it":
+        return "/comments/" in path or "/s/" in path or host == "redd.it"
+    # Pinterest pins
+    if _host_matches(host, "pinterest.com"):
+        return "/pin/" in path
+    # Threads / Bluesky / LinkedIn / TED / Spotify / Snapchat / VK / OK
+    if _host_matches(host, "threads.net") or _host_matches(host, "threads.com"):
+        return "/post/" in path
+    if _host_matches(host, "bsky.app"):
+        return "/post/" in path
+    if _host_matches(host, "linkedin.com"):
+        return "/posts/" in path or "/feed/update/" in path
+    if _host_matches(host, "ted.com"):
+        return "/talks/" in path
+    if _host_matches(host, "spotify.com"):
+        return "/track/" in path
+    if _host_matches(host, "snapchat.com"):
+        return "/spotlight/" in path or "/t/" in path
+    if _host_matches(host, "vk.com"):
+        return "/video" in path or "/clip" in path
+    if _host_matches(host, "ok.ru"):
+        return "/video/" in path or "/videoembed/" in path
+    return False
+
+
+def _is_cloud_or_file_host_url(url: str) -> bool:
+    """Recognize cloud storage & file-hosting links handled by LinkResolver."""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        path = (parsed.path or "").lower()
+    except (TypeError, ValueError):
+        return False
+
+    if not host:
+        return False
+    if any(_host_matches(host, d) for d in _FILE_HOST_DOMAINS):
+        return True
+    if host == "docs.google.com" and any(
+        path.startswith(prefix) for prefix in ("/document/d/", "/spreadsheets/d/", "/presentation/d/")
+    ):
+        return True
+    if host == "github.com" and ("/blob/" in path or "/releases/download/" in path):
+        return True
+    if _host_matches(host, "huggingface.co") and ("/blob/" in path or "/resolve/" in path):
+        return True
+    return False
 
 
 def detect_input_kind(url: str) -> str:
@@ -115,12 +242,16 @@ def detect_input_kind(url: str) -> str:
         return InputKind.METALINK_FILE
     if any(h in low for h in _PLAYLIST_HINTS):
         return InputKind.PLAYLIST_URL
-    if _is_youtube_video_url(url):
-        return InputKind.MEDIA_URL
     path = urlsplit(url).path
     ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    if ext in _STREAM_MANIFEST_EXTS:
+        return InputKind.MEDIA_URL
     if ext in _DIRECT_EXTS:
         return InputKind.DIRECT_URL
+    if _is_cloud_or_file_host_url(url):
+        return InputKind.DIRECT_URL
+    if _is_media_url(url):
+        return InputKind.MEDIA_URL
     if not ext:
         return InputKind.WEBPAGE_URL
     # some extension but not a known download type -> probably a page

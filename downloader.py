@@ -1646,71 +1646,81 @@ class DownloadTask:
             "noprogress": True,
         }
 
-        # Browser-originated YouTube links may need the user's active session.
-        # yt-dlp accepts the same standard headers used by the requests engine.
+        # Browser-originated links (YouTube, Facebook, Instagram, Drive, etc.)
+        # may need the user's active session. Pass headers AND a temporary
+        # Netscape cookiefile so yt-dlp extractors authenticate reliably.
+        cookie_header = ""
         if self.extra_headers:
             ydl_opts["http_headers"] = {
                 key: value for key, value in self.extra_headers.items()
                 if isinstance(key, str) and isinstance(value, str)
                 and key.lower() in {"user-agent", "referer", "cookie"}
             }
+            cookie_header = next(
+                (v for k, v in ydl_opts["http_headers"].items() if k.lower() == "cookie"),
+                "",
+            )
         
         if has_ffmpeg:
             ydl_opts["ffmpeg_location"] = ffmpeg_path
-            
+
+        from authentication.browser_session import temp_netscape_cookiefile
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(self.url, download=True)
-                if info:
-                    final_path = None
+            with temp_netscape_cookiefile(cookie_header, self.url) as cookie_path:
+                if cookie_path:
+                    ydl_opts["cookiefile"] = cookie_path
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(self.url, download=True)
+                    if info:
+                        final_path = None
                     
-                    # Strategy 0: Use info_dict filepath (works when file already exists)
-                    if info.get('filepath') and os.path.exists(info['filepath']):
-                        final_path = info['filepath']
-                        logger.info("[TASK-%s] yt-dlp: resolved via info filepath: %s", self.task_id, final_path)
+                        # Strategy 0: Use info_dict filepath (works when file already exists)
+                        if info.get('filepath') and os.path.exists(info['filepath']):
+                            final_path = info['filepath']
+                            logger.info("[TASK-%s] yt-dlp: resolved via info filepath: %s", self.task_id, final_path)
                     
-                    # Strategy 0b: Check requested_downloads (yt-dlp stores final paths here)
-                    if not final_path:
-                        for rd in info.get('requested_downloads', []):
-                            fp = rd.get('filepath', '')
-                            if fp and os.path.exists(fp):
-                                final_path = fp
-                                logger.info("[TASK-%s] yt-dlp: resolved via requested_downloads: %s", self.task_id, final_path)
-                                break
+                        # Strategy 0b: Check requested_downloads (yt-dlp stores final paths here)
+                        if not final_path:
+                            for rd in info.get('requested_downloads', []):
+                                fp = rd.get('filepath', '')
+                                if fp and os.path.exists(fp):
+                                    final_path = fp
+                                    logger.info("[TASK-%s] yt-dlp: resolved via requested_downloads: %s", self.task_id, final_path)
+                                    break
                     
-                    # Strategy 1: Use postprocessor hook result
-                    if not final_path and self._ytdlp_final_path and os.path.exists(self._ytdlp_final_path):
-                        final_path = self._ytdlp_final_path
-                        logger.info("[TASK-%s] yt-dlp: resolved via postprocessor hook: %s", self.task_id, final_path)
+                        # Strategy 1: Use postprocessor hook result
+                        if not final_path and self._ytdlp_final_path and os.path.exists(self._ytdlp_final_path):
+                            final_path = self._ytdlp_final_path
+                            logger.info("[TASK-%s] yt-dlp: resolved via postprocessor hook: %s", self.task_id, final_path)
                     
-                    # Strategy 2: Use prepare_filename
-                    if not final_path:
-                        final_path = ydl.prepare_filename(info)
-                        logger.info("[TASK-%s] yt-dlp: trying prepare_filename: %s", self.task_id, final_path)
+                        # Strategy 2: Use prepare_filename
+                        if not final_path:
+                            final_path = ydl.prepare_filename(info)
+                            logger.info("[TASK-%s] yt-dlp: trying prepare_filename: %s", self.task_id, final_path)
                     
-                    # Strategy 3: Scan for extension variants
-                    if not os.path.exists(final_path):
-                        base, _ = os.path.splitext(final_path)
-                        for e in ['.mp4', '.mkv', '.webm', '.m4a', '.mp3', '.opus', '.wav', '.ogg']:
-                            candidate = base + e
-                            if os.path.exists(candidate):
-                                final_path = candidate
-                                logger.info("[TASK-%s] yt-dlp: resolved via extension scan: %s", self.task_id, final_path)
-                                break
+                        # Strategy 3: Scan for extension variants
+                        if not os.path.exists(final_path):
+                            base, _ = os.path.splitext(final_path)
+                            for e in ['.mp4', '.mkv', '.webm', '.m4a', '.mp3', '.opus', '.wav', '.ogg']:
+                                candidate = base + e
+                                if os.path.exists(candidate):
+                                    final_path = candidate
+                                    logger.info("[TASK-%s] yt-dlp: resolved via extension scan: %s", self.task_id, final_path)
+                                    break
                     
-                    # Update filename and save_dir to match actual location
-                    if final_path and os.path.exists(final_path):
-                        self.save_dir = os.path.dirname(final_path)
-                        self.filename = os.path.basename(final_path)
-                        actual_size = os.path.getsize(final_path)
-                        if actual_size > 0:
-                            self.total_size = actual_size
-                            self.downloaded = actual_size
-                        logger.info("[TASK-%s] yt-dlp: FINAL file=%s size=%d", self.task_id, self.filename, self.total_size)
-                    else:
-                        self.filename = os.path.basename(final_path) if final_path else self.filename
-                        logger.warning("[TASK-%s] yt-dlp: could not locate final file! path=%s", self.task_id, final_path)
-                    self.signals.filename_resolved.emit(self.task_id, self.filename)
+                        # Update filename and save_dir to match actual location
+                        if final_path and os.path.exists(final_path):
+                            self.save_dir = os.path.dirname(final_path)
+                            self.filename = os.path.basename(final_path)
+                            actual_size = os.path.getsize(final_path)
+                            if actual_size > 0:
+                                self.total_size = actual_size
+                                self.downloaded = actual_size
+                            logger.info("[TASK-%s] yt-dlp: FINAL file=%s size=%d", self.task_id, self.filename, self.total_size)
+                        else:
+                            self.filename = os.path.basename(final_path) if final_path else self.filename
+                            logger.warning("[TASK-%s] yt-dlp: could not locate final file! path=%s", self.task_id, final_path)
+                        self.signals.filename_resolved.emit(self.task_id, self.filename)
             self._complete()
         except Exception as exc:
             if "stopped by user" in str(exc).lower():

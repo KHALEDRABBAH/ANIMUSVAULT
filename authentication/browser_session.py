@@ -15,9 +15,12 @@ Security invariants:
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
-from typing import Dict, Optional
+import tempfile
+from typing import Dict, Iterator, Optional
+from urllib.parse import urlsplit
 from integrity import redact_text_urls
 from app_brand import resolve_app_data_dir
 
@@ -232,3 +235,60 @@ class SessionStore:
 
     def domains(self):
         return sorted(self._cache.keys())
+
+
+def _cookie_domain_for_url(url: str) -> str:
+    """Return a safe parent cookie domain for Netscape cookiejar export."""
+    host = (urlsplit(url or "").hostname or "").lower().strip(".")
+    if not host:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    parts = host.split(".")
+    # Use the registrable-like parent domain for common multi-subdomain platforms
+    # (e.g. m.facebook.com -> .facebook.com, www.instagram.com -> .instagram.com).
+    if len(parts) >= 2 and not all(p.isdigit() for p in parts):
+        return "." + ".".join(parts[-2:])
+    return host
+
+
+@contextlib.contextmanager
+def temp_netscape_cookiefile(cookie_header: str, target_url: str) -> Iterator[Optional[str]]:
+    """Write a Cookie header to a temporary Netscape cookiefile for yt-dlp.
+
+    Always removes the temporary file when the context exits so session cookies
+    are never left behind on disk.
+    """
+    domain = _cookie_domain_for_url(target_url)
+    pairs = []
+    for raw_part in (cookie_header or "").split(";"):
+        part = raw_part.strip()
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        value = value.strip()
+        if name and not any(ch in name or ch in value for ch in ("\r", "\n", "\t")):
+            pairs.append((name, value))
+
+    if not domain or not pairs:
+        yield None
+        return
+
+    path = None
+    try:
+        fd, path = tempfile.mkstemp(prefix="av_cookies_", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("# Netscape HTTP Cookie File\n")
+            include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
+            for name, value in pairs:
+                fh.write(f"{domain}\t{include_subdomains}\t/\tTRUE\t0\t{name}\t{value}\n")
+        yield path
+    except OSError:
+        yield None
+    finally:
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass

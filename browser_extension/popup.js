@@ -3,6 +3,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const enableInterception = document.getElementById("enableInterception");
     const saveButton = document.getElementById("saveBtn");
     const testButton = document.getElementById("testBtn");
+    const sendPageButton = document.getElementById("sendPageBtn");
     const shareSessionButton = document.getElementById("shareSessionBtn");
     const status = document.getElementById("status");
 
@@ -48,6 +49,22 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     testButton.addEventListener("click", () => checkConnection(tokenInput.value.trim()));
+
+    if (sendPageButton) {
+        sendPageButton.addEventListener("click", () => {
+            sendPageButton.disabled = true;
+            setStatus("Sending current page to ANIMUSVAULT…");
+            chrome.runtime.sendMessage({ type: "ANIMUSVAULT_SEND_ACTIVE_PAGE" }, (response) => {
+                const runtimeError = chrome.runtime.lastError;
+                sendPageButton.disabled = false;
+                if (runtimeError || !response?.ok) {
+                    setStatus(runtimeError?.message || response?.message || "Could not send current page.", "error");
+                    return;
+                }
+                setStatus(response.message || "Page sent to ANIMUSVAULT.", "success");
+            });
+        });
+    }
 
     shareSessionButton.addEventListener("click", () => {
         shareSessionButton.disabled = true;

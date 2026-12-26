@@ -69,6 +69,8 @@ class LinkResolver:
             if isinstance(key, str) and isinstance(value, str)
             and key.lower() in {"user-agent", "referer", "cookie"}
         }
+        if self._media_headers:
+            self._session.headers.update(self._media_headers)
 
     def resolve(self, url: str) -> ResolvedLink:
         """Attempt to resolve the URL and determine the best download strategy."""
@@ -84,16 +86,17 @@ class LinkResolver:
             logger.info("[RESOLVER] Torrent file detected: %s", filename)
             return ResolvedLink(url, url, filename=filename, engine="aria2")
 
-        # 1) Check if yt-dlp supports it (e.g., YouTube, Vimeo, etc.)
+        # 1) Dedicated cloud storage & file-host handlers (Drive, Dropbox, OneDrive, etc.)
+        result = self._try_site_handlers(url)
+        if result:
+            return result
+
+        # 2) Check if yt-dlp supports it (YouTube, Facebook, Instagram, TikTok, X, HLS/DASH, 1800+ sites)
         yt_res = self._try_ytdlp(url)
         if yt_res:
             return yt_res
 
         result = self._try_direct(url)
-        if result:
-            return result
-
-        result = self._try_site_handlers(url)
         if result:
             return result
 
@@ -143,9 +146,17 @@ class LinkResolver:
         }
         if self._media_headers:
             ydl_opts["http_headers"] = self._media_headers
+        cookie_header = next(
+            (v for k, v in self._media_headers.items() if k.lower() == "cookie"),
+            "",
+        )
+        from authentication.browser_session import temp_netscape_cookiefile
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+            with temp_netscape_cookiefile(cookie_header, url) as cookie_path:
+                if cookie_path:
+                    ydl_opts["cookiefile"] = cookie_path
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
                 if not info:
                     return None
 
@@ -229,6 +240,47 @@ class LinkResolver:
 
                 title = info.get("title", "video")
                 ext = info.get("ext", "mp4")
+                raw_formats = info.get("formats") or []
+                normalized_formats = [
+                    {
+                        "format_id": f.get("format_id"),
+                        "ext": f.get("ext"),
+                        "width": f.get("width"),
+                        "height": f.get("height"),
+                        "resolution": f.get("resolution"),
+                        "fps": f.get("fps"),
+                        "filesize": f.get("filesize"),
+                        "filesize_approx": f.get("filesize_approx"),
+                        "format_note": f.get("format_note"),
+                        "vcodec": f.get("vcodec"),
+                        "acodec": f.get("acodec"),
+                        "tbr": f.get("tbr"),
+                        "abr": f.get("abr"),
+                        "dynamic_range": f.get("dynamic_range"),
+                    }
+                    for f in raw_formats[:120]
+                    if isinstance(f, dict)
+                ]
+                # Some extractors (e.g. single-file Instagram/Facebook/direct streams)
+                # return a top-level URL without populating `formats`. Synthesize one
+                # entry so the quality chooser can still display and queue it cleanly.
+                if not normalized_formats and info.get("url"):
+                    normalized_formats.append({
+                        "format_id": info.get("format_id") or "best",
+                        "ext": ext,
+                        "width": info.get("width"),
+                        "height": info.get("height") or 720,
+                        "resolution": info.get("resolution"),
+                        "fps": info.get("fps"),
+                        "filesize": info.get("filesize"),
+                        "filesize_approx": info.get("filesize_approx"),
+                        "format_note": info.get("format_note") or "Source",
+                        "vcodec": info.get("vcodec") or "h264",
+                        "acodec": info.get("acodec") or "aac",
+                        "tbr": info.get("tbr"),
+                        "abr": info.get("abr"),
+                        "dynamic_range": info.get("dynamic_range"),
+                    })
                 return ResolvedLink(
                     original_url=original_spotify_url or url,
                     direct_url=info.get("url") or url,
@@ -240,25 +292,7 @@ class LinkResolver:
                         "duration": info.get("duration"),
                         "channel": info.get("channel") or info.get("uploader"),
                         "thumbnail": info.get("thumbnail"),
-                        "formats": [
-                            {
-                                "format_id": f.get("format_id"),
-                                "ext": f.get("ext"),
-                                "width": f.get("width"),
-                                "height": f.get("height"),
-                                "resolution": f.get("resolution"),
-                                "fps": f.get("fps"),
-                                "filesize": f.get("filesize"),
-                                "filesize_approx": f.get("filesize_approx"),
-                                "format_note": f.get("format_note"),
-                                "vcodec": f.get("vcodec"),
-                                "acodec": f.get("acodec"),
-                                "tbr": f.get("tbr"),
-                                "abr": f.get("abr"),
-                                "dynamic_range": f.get("dynamic_range"),
-                            }
-                            for f in (info.get("formats") or [])[:120]
-                        ],
+                        "formats": normalized_formats,
                     },
                 )
         except Exception as e:
@@ -294,11 +328,11 @@ class LinkResolver:
                 logger.info("[RESOLVER] Trying %s handler", handler.__class__.__name__)
                 direct = handler.extract(url, self._session)
                 if direct:
-                    fname = self._guess_filename(direct)
-                    size = self._probe_size(direct)
+                    fname, size = self._probe_meta(direct)
                     return ResolvedLink(
                         original_url=url, direct_url=direct,
-                        filename=fname, size=size, engine="scraper",
+                        filename=fname or self._guess_filename(direct),
+                        size=size, engine="requests",
                     )
                 logger.info("[RESOLVER] %s handler failed, escalating", handler.__class__.__name__)
                 return ResolvedLink(
@@ -334,13 +368,43 @@ class LinkResolver:
         host = urlparse(url).hostname or ""
         return any(d in host for d in BROWSER_REQUIRED_DOMAINS)
 
-    def _probe_size(self, url: str) -> int:
+    def _probe_meta(self, url: str) -> tuple[Optional[str], int]:
+        """Probe Content-Disposition filename and Content-Length for a resolved direct URL."""
         try:
             resp = self._session.head(url, allow_redirects=True, timeout=10)
+            cd = resp.headers.get("content-disposition", "")
+            fname = self._parse_cd(cd)
             cl = resp.headers.get("content-length")
-            return int(cl) if cl else 0
+            size = int(cl) if cl and str(cl).isdigit() else 0
+            if fname or size > 0:
+                return fname, size
         except Exception:
-            return 0
+            pass
+        # Some cloud hosts (e.g. Google Drive / OneDrive) reject HEAD or omit
+        # Content-Disposition on HEAD; fall back to a 1-byte Range GET.
+        try:
+            resp = self._session.get(
+                url, headers={"Range": "bytes=0-0"}, stream=True,
+                allow_redirects=True, timeout=12,
+            )
+            cd = resp.headers.get("content-disposition", "")
+            fname = self._parse_cd(cd)
+            cr = resp.headers.get("content-range", "")
+            cl = resp.headers.get("content-length")
+            resp.close()
+            size = 0
+            m = re.search(r"/([0-9]+)$", cr)
+            if m:
+                size = int(m.group(1))
+            elif cl and str(cl).isdigit():
+                size = int(cl)
+            return fname, size
+        except Exception:
+            return None, 0
+
+    def _probe_size(self, url: str) -> int:
+        _, size = self._probe_meta(url)
+        return size
 
     @staticmethod
     def _guess_filename(url: str) -> str:
