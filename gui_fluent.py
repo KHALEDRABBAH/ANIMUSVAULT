@@ -3,7 +3,7 @@ GUI layer  Premium dark-themed download manager with link resolver, browser down
 yt-dlp playlist support, and segmented download visualization.
 """
 from __future__ import annotations
-import csv, ctypes, hashlib, logging, os, re, shutil, subprocess, sys, threading, time
+import csv, logging, os, re, shutil, subprocess, sys, threading, time
 from typing import Optional
 from PySide6.QtCore import Qt, QTimer, Slot, QSize, Signal
 from PySide6.QtGui import QIcon, QPixmap
@@ -31,82 +31,16 @@ from ui_components import (InterceptDialog, AddUrlsDialog, DuplicateDialog,
                            PlaylistSelectionDialog, PlaylistQualityDialog,
                            DiskSpaceDialog, VideoFormatDialog)
 
-def _url_basename(url: str) -> str:
-    """Best-effort filename from a URL (universal input display)."""
-    try:
-        from urllib.parse import urlparse, unquote
-        return unquote(os.path.basename(urlparse(url).path))
-    except Exception:
-        return ""
-
-
-def _clipboard_fingerprint(text: str) -> tuple[int, bytes]:
-    """Return a bounded deduplication key without retaining clipboard text."""
-    text = text or ""
-    sample = text[:256 * 1024]
-    digest = hashlib.blake2s(sample.encode("utf-8", errors="replace"), digest_size=16).digest()
-    return len(text), digest
-
+from app_helpers import (
+    _clipboard_fingerprint,
+    _url_basename,
+    enable_dark_titlebar,
+    get_auto_save_dir,
+    get_file_category,
+    resource_path,
+)
 
 logger = logging.getLogger(__name__)
-
-def resource_path(relative_path):
-    """Get absolute path to resource, works for dev and PyInstaller."""
-    if getattr(sys, 'frozen', False):
-        base = sys._MEIPASS
-    else:
-        base = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, relative_path)
-
-def enable_dark_titlebar(hwnd):
-    """Force dark title bar on Windows 10/11."""
-    try:
-        DWMWA = 20
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            hwnd, DWMWA, ctypes.byref(ctypes.c_int(1)), ctypes.sizeof(ctypes.c_int))
-    except Exception:
-        pass
-
-def get_file_category(filename):
-    """Classify a file into a category based on extension."""
-    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
-    if ext in ('mp4', 'mkv', 'avi', 'mov', 'webm', 'wmv', 'flv', 'ts'):
-        return 'videos'
-    if ext in ('mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'wma'):
-        return 'music'
-    if ext in ('pdf', 'doc', 'docx', 'txt', 'epub', 'pptx', 'xlsx', 'csv', 'rtf'):
-        return 'documents'
-    if ext in ('zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'):
-        return 'compressed'
-    if ext in ('exe', 'msi', 'bin', 'sh', 'dmg', 'deb', 'rpm', 'apk'):
-        return 'programs'
-    return 'others'
-
-def get_auto_save_dir(filename, db=None):
-    """Return the appropriate user directory for a file type.
-    If db is provided, checks user-configured category directories first."""
-    cat = get_file_category(filename)
-    # Check user-configured custom directories first
-    if db and db.get_setting("use_category_dirs", False):
-        custom = db.get_setting(f"dir_{cat}", "")
-        if custom and os.path.isdir(custom):
-            return custom
-    if db:
-        default_dir = db.get_setting("download_dir") or db.get_setting("save_dir")
-        if default_dir and os.path.isdir(default_dir):
-            return default_dir
-    home = os.path.expanduser('~')
-    dirs = {
-        'videos': os.path.join(home, 'Videos'),
-        'music': os.path.join(home, 'Music'),
-        'documents': os.path.join(home, 'Documents'),
-        'compressed': os.path.join(home, 'Downloads', 'Compressed'),
-        'programs': os.path.join(home, 'Downloads', 'Programs'),
-        'others': os.path.join(home, 'Downloads', 'Others')
-    }
-    d = dirs.get(cat, os.path.join(home, 'Downloads'))
-    os.makedirs(d, exist_ok=True)
-    return d
 
 
 from utils import fmt_size, fmt_speed
@@ -3016,71 +2950,7 @@ class MainWindow(FluentWorkbenchWindow):
         for url in urls:
             self._queue_task(url)
 
-class TorrentSelectionDialog(QDialog):
-    def __init__(self, files, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle('Select Contract Files')
-        self.setMinimumSize(600, 400)
-        self.files = files
-        self.selected_indices = []
-        
-        lay = QVBoxLayout(self)
-        
-        lbl = QLabel('Select which files to include in this torrent contract:')
-        lay.addWidget(lbl)
-        
-        from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(['File', 'Size'])
-        self.tree.setColumnWidth(0, 450)
-        lay.addWidget(self.tree)
-        
-        self.items = []
-        for i, f in enumerate(self.files):
-            # aria2 getFiles returns list of dicts with 'path', 'length', 'index'
-            path = f.get('path', f'File {i+1}')
-            size = int(f.get('length', 0))
-            idx = f.get('index', str(i+1))
-            
-            # extract filename from path
-            import os
-            name = os.path.basename(path) or path
-            
-            item = QTreeWidgetItem([name, fmt_size(size)])
-            item.setCheckState(0, Qt.Checked)
-            item.setData(0, Qt.UserRole, idx)
-            self.tree.addTopLevelItem(item)
-            self.items.append(item)
-            
-        btn_box = QHBoxLayout()
-        btn_box.addStretch()
-        cancel_btn = QPushButton('Cancel')
-        cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton('Extract Selected')
-        set_fluent_property(ok_btn, "fluentAppearance", "primary")
-        ok_btn.clicked.connect(self.accept)
-        btn_box.addWidget(cancel_btn)
-        btn_box.addWidget(ok_btn)
-        
-        lay.addLayout(btn_box)
+from ui.dialogs.torrent_selection import TorrentSelectionDialog, show_torrent_dialog
 
-    def get_selected(self):
-        selected = []
-        for item in self.items:
-            if item.checkState(0) == Qt.Checked:
-                selected.append(item.data(0, Qt.UserRole))
-        return ','.join(selected)
-
-def _show_torrent_dialog(self, tid, files, callback):
-    dialog = TorrentSelectionDialog(files, self)
-    if dialog.exec_() == QDialog.Accepted:
-        selected = dialog.get_selected()
-        callback(selected)
-    else:
-        # User cancelled or closed the window. Proceed with default (all selected).
-        callback('')
-        
-MainWindow._show_torrent_dialog = _show_torrent_dialog
-
-
+MainWindow._show_torrent_dialog = show_torrent_dialog
 

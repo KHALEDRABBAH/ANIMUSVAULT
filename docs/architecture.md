@@ -3,20 +3,24 @@
 ## Package map (current, wired into main.py)
 
 ```
-downloader.py          DownloadTask / DownloadManager — segmented HTTP engine,
+downloader.py          DownloadTask — segmented HTTP engine,
                        P0 reliability (range validation, .part resume, segment
                        integrity, recovery, checksums, duplicates, signed-URL
-                       refresh, mirror rotation), shared BandwidthLimiter,
-                       persistent queue priorities and fair global and
-                       per-source-host queue limits,
-                       configurable retries/timeouts, SSRF validator (_validate_url)
+                       refresh, mirror rotation), configurable retries/timeouts,
+                       SSRF validator (_validate_url)
+transfer_core.py       TaskState, SegmentSpec, shared BandwidthLimiter
+download_manager.py    DownloadManager — persistent queue priorities, fair
+                       global/per-host limits, scheduler hooks, task lifecycle
+app_helpers.py         Pure GUI shell helpers (resource_path, categories,
+                       clipboard fingerprint, dark titlebar, URL basename)
 video_formats.py       Validated yt-dlp source-format choices and quality preselection
 link_resolver.py       URL classification -> engine choice (requests/yt-dlp/
                        playwright), site handlers
 browser_handler.py     Playwright extraction (datanodes + generic), lifecycle-safe
 site_handlers.py       per-site handlers
+sharepoint.py          SharePoint / Stream view-only DASH extraction
 scheduler.py           start/stop window + time-based bandwidth schedule
-database.py            SQLite persistence + PRAGMA user_version migrations (v1)
+database.py            SQLite persistence + PRAGMA user_version migrations
 discovery/             content discovery package
   models.py            DiscoveredResource / DiscoveryResult / ResourceKind / Confidence
   classifier.py        MIME-first classification (extensions are lowest trust)
@@ -28,13 +32,14 @@ authentication/        auth package
   credentials.py       DPAPI-encrypted opt-in credential store + redaction
   browser_session.py   BrowserSession / SessionStore / harvest_browser_session
 integrity.py           hashing, checksum normalization, URL redaction
-scheduler.py           queue window + bandwidth rules
 gui_fluent.py          MainWindow (active UI) — wiring, workers, signals
-ui_components.py       dialogs (Add / Intercept / Duplicate / Discovery / Auth /
-                       Settings / Torrent) + dashboard widgets
-ui/                    NEW modular UI package (migration target, partially wired:
-                       components/speed_graph.py is used by the main window)
-tests/                 pytest suite (136 tests, including local HTTP and media-tool fixtures)
+ui_components.py       Backward-compatible re-export barrel for ui/ dialogs & widgets
+ui/                    Modular UI package (canonical dialogs & widgets):
+  _shared.py           Shared LiveTranslator instance
+  components/          speed_graph.py, metric_card.py, segment_map.py, drafts
+  dialogs/             settings.py, video_format.py, playlist.py, discovery.py,
+                       transfer_prompts.py, torrent_selection.py
+tests/                 pytest suite (220 tests, including local HTTP and media-tool fixtures)
 ```
 
 ## One responsibility → one canonical implementation
@@ -109,16 +114,18 @@ is the required evidence — arbitrary URLs are never combined.
 
 ## GUI / core separation (section 24) — migration plan
 
-Current state: gui_fluent.py (1579 lines) remains the active shell; dialogs
-and widgets live in ui_components.py; a new `ui/` package (app_shell,
-sidebar, topbar, dashboard, drawer, speed_graph) exists as the migration
-target. `ui/components/speed_graph.py` is already wired into the main window.
+Current state: gui_fluent.py remains the active shell (helpers extracted to
+`app_helpers.py` and `TorrentSelectionDialog` to `ui/dialogs/torrent_selection.py`);
+all dialogs and dashboard widgets now live under `ui/dialogs/` and `ui/components/`
+with `ui_components.py` kept as a backward-compatible re-export barrel; a modular
+`ui/` shell (app_shell, sidebar, topbar, dashboard, drawer) exists as the future
+migration target. `ui/components/speed_graph.py` is wired into the main window.
 Plan: migrate MainWindow views into `ui/views/` one view at a time, keeping
 signals/contracts; AppShell stays a draft until feature parity.
 
 ## Tests
 
-`tests/` — 136 passing in the latest full run:
+`tests/` — 220 passing in the latest full run:
 - P0 regression: range_validation (6), segments (7), recovery (5), reresolve (5),
   checksum (5), duplicates (6), scheduler (6)
 - input (9), classifier (13), discovery engine (13), strategies (6),
