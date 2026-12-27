@@ -93,12 +93,25 @@ class CredentialStore:
     def __init__(self, path: str = STORE_FILE):
         self._path = path
         self._cache: Dict[str, Credential] = {}
+        self._corrupt_on_load = False
         self._load()
 
     # -- persistence ------------------------------------------------------
     @property
     def available(self) -> bool:
         return os.name == "nt"
+
+    def _backup_corrupt(self) -> None:
+        if not self._corrupt_on_load or not os.path.isfile(self._path):
+            return
+        import time as _time
+        backup = f"{self._path}.corrupt.{int(_time.time())}"
+        try:
+            os.replace(self._path, backup)
+            logger.warning("[AUTH] Backed up unreadable credential store to %s", os.path.basename(backup))
+        except OSError as exc:
+            logger.warning("[AUTH] Could not back up unreadable credential store: %s", exc)
+        self._corrupt_on_load = False
 
     def _load(self) -> None:
         if not os.path.isfile(self._path):
@@ -113,14 +126,16 @@ class CredentialStore:
                 cred._password = base64.b64decode(entry.get("secret", ""))
                 self._cache[domain] = cred
         except (OSError, ValueError) as e:
-            # Corrupt/unreadable store: start empty, never crash the app.
-            # (The exception text cannot contain password material.)
+            # Corrupt/unreadable store: start empty, never crash the app, and
+            # preserve the old file as .corrupt before any future overwrite.
             logger.warning("[AUTH] credential store unreadable, starting empty: %s", e)
             self._cache = {}
+            self._corrupt_on_load = True
 
     def _save(self) -> None:
         if not self.available:
             raise OSError("Encrypted credential storage requires Windows DPAPI")
+        self._backup_corrupt()
         data = {
             domain: {"username": c.username,
                      "secret": base64.b64encode(c._password).decode("ascii")}
@@ -169,3 +184,22 @@ class CredentialStore:
 
     def domains(self):
         return sorted(self._cache.keys())
+
+
+ARCHIVE_PASSWORDS_STORE_KEY = "__animusvault_archive_passwords__"
+
+
+def save_archive_passwords(raw_passwords: str, store: Optional[CredentialStore] = None) -> bool:
+    """Persist archive passwords encrypted via DPAPI (never plaintext in SQLite)."""
+    cs = store or CredentialStore()
+    cleaned = str(raw_passwords or "").strip()
+    if not cleaned:
+        return cs.delete(ARCHIVE_PASSWORDS_STORE_KEY)
+    return cs.save(ARCHIVE_PASSWORDS_STORE_KEY, "archive", cleaned)
+
+
+def load_archive_passwords(store: Optional[CredentialStore] = None) -> str:
+    """Load DPAPI-encrypted archive passwords as a raw comma/newline string."""
+    cs = store or CredentialStore()
+    cred = cs.get(ARCHIVE_PASSWORDS_STORE_KEY)
+    return cred.password if cred is not None else ""

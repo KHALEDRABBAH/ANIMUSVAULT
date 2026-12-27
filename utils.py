@@ -1,3 +1,30 @@
+import os
+import re
+
+_WINDOWS_RESERVED = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def sanitize_filename(name: str) -> str:
+    """Fully sanitize a filename — strip traversal, null bytes, illegal chars, reserved names."""
+    if not name:
+        return "download"
+    name = name.replace("\x00", "")
+    name = os.path.basename(name)
+    name = re.sub(r'[<>:"/\\|?*]', "_", name)
+    name = name.strip(". ")
+    stem = name.split(".")[0].upper()
+    if stem in _WINDOWS_RESERVED:
+        name = f"_{name}"
+    if len(name) > 200:
+        base, ext = os.path.splitext(name)
+        name = base[:200 - len(ext)] + ext
+    return name if name else "download"
+
+
 def fmt_size(b: int) -> str:
     if b <= 0: return "-"
     for u in ("B","KiB","MiB","GiB","TiB"):

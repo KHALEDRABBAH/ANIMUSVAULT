@@ -170,11 +170,24 @@ class SessionStore:
     def __init__(self, path: str = SESSION_STORE_FILE):
         self._path = path
         self._cache: Dict[str, BrowserSession] = {}
+        self._corrupt_on_load = False
         self._load()
 
     @property
     def available(self) -> bool:
         return os.name == "nt"
+
+    def _backup_corrupt(self) -> None:
+        if not self._corrupt_on_load or not os.path.isfile(self._path):
+            return
+        import time as _time
+        backup = f"{self._path}.corrupt.{int(_time.time())}"
+        try:
+            os.replace(self._path, backup)
+            logger.warning("[AUTH] Backed up unreadable session store to %s", os.path.basename(backup))
+        except OSError as exc:
+            logger.warning("[AUTH] Could not back up unreadable session store: %s", exc)
+        self._corrupt_on_load = False
 
     def _load(self) -> None:
         if not os.path.isfile(self._path):
@@ -192,10 +205,12 @@ class SessionStore:
         except (OSError, ValueError) as e:
             logger.warning("[AUTH] session store unreadable: %s", e)
             self._cache = {}
+            self._corrupt_on_load = True
 
     def _save(self) -> None:
         if not self.available:
             raise OSError("Encrypted session storage requires Windows DPAPI")
+        self._backup_corrupt()
         from authentication.credentials import _dpapi_protect
         import json
         data = {d: {"cookies": s.cookies, "user_agent": s.user_agent}

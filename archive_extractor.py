@@ -30,6 +30,12 @@ _SPLIT_001_RE = re.compile(r"^(?P<base>.+?\.(?:7z|zip|rar))\.(?P<num>\d{3})$", r
 _NATIVE_TAR_EXTS = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
 _SUPPORTED_SINGLE_EXTS = (".zip", ".rar", ".7z") + _NATIVE_TAR_EXTS
 
+# Zip-Bomb / decompression bomb safety limits
+MAX_ARCHIVE_FILES = 10_000
+MAX_EXTRACTED_BYTES = 20 * 1024 ** 3  # 20 GiB hard cap
+MAX_COMPRESSION_RATIO = 200
+_RATIO_CHECK_MIN_BYTES = 10 * 1024 * 1024  # only enforce ratio on entries > 10 MiB
+
 
 @dataclass
 class ExtractionOutcome:
@@ -205,15 +211,42 @@ def _default_output_dir(archive_path: str) -> str:
     return os.path.join(folder, stem or "extracted")
 
 
+def _copy_bounded(src, dst, remaining_budget: int) -> int:
+    """Copy stream in chunks while enforcing a hard extracted-byte budget."""
+    copied = 0
+    while True:
+        chunk = src.read(1024 * 1024)
+        if not chunk:
+            break
+        copied += len(chunk)
+        if copied > remaining_budget:
+            raise ValueError("Archive exceeds maximum safe extracted size (possible zip bomb).")
+        dst.write(chunk)
+    return copied
+
+
 def _extract_zip_native(archive_path: str, dest_dir: str, passwords: List[str]) -> bool:
     pwd_candidates: List[Optional[bytes]] = [None] + [p.encode("utf-8") for p in passwords if p]
     with zipfile.ZipFile(archive_path, "r") as zf:
         members = zf.infolist()
+        if len(members) > MAX_ARCHIVE_FILES:
+            raise ValueError(f"Archive contains too many entries ({len(members)} > {MAX_ARCHIVE_FILES}).")
+        declared_total = 0
         for info in members:
             _safe_target_path(dest_dir, info.filename)
+            declared_total += max(0, info.file_size)
+            if (info.file_size > _RATIO_CHECK_MIN_BYTES
+                    and info.compress_size > 0
+                    and (info.file_size / info.compress_size) > MAX_COMPRESSION_RATIO):
+                raise ValueError(
+                    f"Blocked suspicious compression ratio in {info.filename!r} (possible zip bomb)."
+                )
+        if declared_total > MAX_EXTRACTED_BYTES:
+            raise ValueError("Archive exceeds maximum safe extracted size (possible zip bomb).")
         last_err: Optional[Exception] = None
         for pwd in pwd_candidates:
             try:
+                remaining = MAX_EXTRACTED_BYTES
                 for info in members:
                     target = _safe_target_path(dest_dir, info.filename)
                     if info.is_dir():
@@ -221,7 +254,7 @@ def _extract_zip_native(archive_path: str, dest_dir: str, passwords: List[str]) 
                     else:
                         os.makedirs(os.path.dirname(target), exist_ok=True)
                         with zf.open(info, "r", pwd=pwd) as src, open(target, "wb") as dst:
-                            shutil.copyfileobj(src, dst, length=1024 * 1024)
+                            remaining -= _copy_bounded(src, dst, remaining)
                 return True
             except RuntimeError as exc:
                 last_err = exc
@@ -235,10 +268,17 @@ def _extract_zip_native(archive_path: str, dest_dir: str, passwords: List[str]) 
 def _extract_tar_native(archive_path: str, dest_dir: str) -> bool:
     with tarfile.open(archive_path, "r:*") as tf:
         members = tf.getmembers()
+        if len(members) > MAX_ARCHIVE_FILES:
+            raise ValueError(f"Archive contains too many entries ({len(members)} > {MAX_ARCHIVE_FILES}).")
+        declared_total = 0
         for member in members:
             if member.issym() or member.islnk():
                 raise ValueError(f"Blocked symlink in tar archive: {member.name!r}")
             _safe_target_path(dest_dir, member.name)
+            declared_total += max(0, member.size)
+        if declared_total > MAX_EXTRACTED_BYTES:
+            raise ValueError("Archive exceeds maximum safe extracted size (possible zip bomb).")
+        remaining = MAX_EXTRACTED_BYTES
         for member in members:
             target = _safe_target_path(dest_dir, member.name)
             if member.isdir():
@@ -248,7 +288,7 @@ def _extract_tar_native(archive_path: str, dest_dir: str) -> bool:
                 src = tf.extractfile(member)
                 if src is not None:
                     with src, open(target, "wb") as dst:
-                        shutil.copyfileobj(src, dst, length=1024 * 1024)
+                        remaining -= _copy_bounded(src, dst, remaining)
     return True
 
 

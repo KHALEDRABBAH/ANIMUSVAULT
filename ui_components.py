@@ -2056,7 +2056,9 @@ class SettingsDialog(QDialog):
 
         pwd_row = QHBoxLayout()
         pwd_row.addWidget(QLabel(_tr("Archive passwords:")))
-        self.archive_pwds_edit = QLineEdit(str(self.mgr.db.get_setting("archive_passwords", "") or ""))
+        from authentication.credentials import load_archive_passwords
+        _saved_pwds = load_archive_passwords() or str(self.mgr.db.get_setting("archive_passwords", "") or "")
+        self.archive_pwds_edit = QLineEdit(_saved_pwds)
         self.archive_pwds_edit.setEchoMode(QLineEdit.Password)
         self.archive_pwds_edit.setPlaceholderText(_tr("Optional, comma-separated"))
         pwd_row.addWidget(self.archive_pwds_edit, 1)
@@ -2201,7 +2203,10 @@ class SettingsDialog(QDialog):
         self.mgr.db.set_setting("shutdown_on_complete", self.shutdown_cb.isChecked())
         self.mgr.db.set_setting("auto_extract_enabled", self.auto_extract_cb.isChecked())
         self.mgr.db.set_setting("auto_extract_delete", self.auto_extract_del_cb.isChecked())
-        self.mgr.db.set_setting("archive_passwords", self.archive_pwds_edit.text().strip())
+        from authentication.credentials import save_archive_passwords
+        if save_archive_passwords(self.archive_pwds_edit.text().strip()):
+            # Always clear any legacy plaintext entry in SQLite
+            self.mgr.db.set_setting("archive_passwords", "")
         self.mgr.db.set_setting("defender_scan_enabled", self.defender_scan_cb.isChecked())
         self.mgr.db.set_setting("post_queue_action", self.post_action_combo.currentData() or "none")
         self.mgr.db.set_setting("chrome_extension_id", self.native_ext_id.text().strip())

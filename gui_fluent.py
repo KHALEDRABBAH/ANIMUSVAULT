@@ -1284,7 +1284,14 @@ class MainWindow(FluentWorkbenchWindow):
                     from archive_extractor import is_supported_archive, extract_archive
                     if is_supported_archive(completed_path):
                         del_after = bool(self.mgr.db.get_setting("auto_extract_delete", False))
-                        raw_pwds = str(self.mgr.db.get_setting("archive_passwords", "") or "")
+                        from authentication.credentials import load_archive_passwords, save_archive_passwords
+                        raw_pwds = load_archive_passwords()
+                        if not raw_pwds:
+                            legacy_pwds = str(self.mgr.db.get_setting("archive_passwords", "") or "").strip()
+                            if legacy_pwds:
+                                if save_archive_passwords(legacy_pwds):
+                                    self.mgr.db.set_setting("archive_passwords", "")
+                                raw_pwds = legacy_pwds
                         pwds = [p.strip() for p in raw_pwds.replace(",", "\n").splitlines() if p.strip()]
                         pending_names = [
                             task.filename for task in list(self.mgr.tasks.values())
@@ -2529,7 +2536,7 @@ class MainWindow(FluentWorkbenchWindow):
                         is_sharepoint_video_url,
                         parse_stream_url,
                         extract_manifest_from_html,
-                        extract_manifest_via_browser,
+                        extract_manifest_and_name_via_browser,
                     )
                     sharepoint_file = parse_stream_url(url_str)
                     if sharepoint_file is None and is_sharepoint_video_url(url_str):
@@ -2545,7 +2552,7 @@ class MainWindow(FluentWorkbenchWindow):
                         ua = next(
                             (v for k, v in (headers or {}).items() if k.lower() == "user-agent"), ""
                         )
-                        manifest_url = extract_manifest_via_browser(
+                        manifest_url, sp_name = extract_manifest_and_name_via_browser(
                             url_str, cookie_header=cookie_hdr, user_agent=ua
                         )
                         if not manifest_url:
@@ -2553,7 +2560,7 @@ class MainWindow(FluentWorkbenchWindow):
                                 "Could not extract SharePoint video stream. Open it in Chrome and click 'Download current page (with session)'."
                             )
                             continue
-                        sp_name = "SharePoint Video.mp4"
+                        sp_stem = os.path.splitext(sp_name)[0] or "SharePoint Video"
                         sp_dir = get_auto_save_dir(sp_name, self.mgr.db)
                         tid_sp = self._queue_task(
                             manifest_url,
@@ -2561,7 +2568,7 @@ class MainWindow(FluentWorkbenchWindow):
                             total_size=0,
                             engine="yt-dlp",
                             ytdlp_quality="best",
-                            ytdlp_output_template="SharePoint Video.%(ext)s",
+                            ytdlp_output_template=f"{sp_stem}.%(ext)s",
                             save_dir=sp_dir,
                             original_url=url_str,
                             extra_headers=headers,

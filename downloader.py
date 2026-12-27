@@ -97,27 +97,7 @@ _WINDOWS_RESERVED = frozenset([
 ])
 
 
-def _sanitize_filename(name: str) -> str:
-    """C3: Fully sanitize a filename — strip traversal, null bytes, reserved names."""
-    if not name:
-        return "download"
-    # Strip null bytes
-    name = name.replace('\x00', '')
-    # Take only the basename (strips ../ and path separators)
-    name = os.path.basename(name)
-    # Remove illegal characters
-    name = re.sub(r'[<>:"/\\|?*]', '_', name)
-    # Strip leading/trailing dots and spaces (Windows issue)
-    name = name.strip('. ')
-    # Check Windows reserved names
-    stem = name.split('.')[0].upper()
-    if stem in _WINDOWS_RESERVED:
-        name = f"_{name}"
-    # Truncate to 200 chars to avoid OS path limits
-    if len(name) > 200:
-        base, ext = os.path.splitext(name)
-        name = base[:200 - len(ext)] + ext
-    return name if name else "download"
+from utils import sanitize_filename as _sanitize_filename  # canonical helper in utils.py
 
 
 def _validate_url(url: str) -> bool:

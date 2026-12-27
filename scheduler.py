@@ -75,6 +75,10 @@ class Scheduler(threading.Thread):
             except (TypeError, ValueError):
                 pass
 
+        saved_paused = self.manager.db.get_setting("scheduler_paused_tasks", [])
+        if isinstance(saved_paused, list):
+            self._paused_by_schedule = {str(tid) for tid in saved_paused if tid}
+
         bw = self.manager.db.get_setting("bandwidth_schedule", {}) or {}
         if not isinstance(bw, dict):
             bw = {}
@@ -161,6 +165,10 @@ class Scheduler(threading.Thread):
         for task in active:
             self._paused_by_schedule.add(task.task_id)
             self.manager.pause_task(task.task_id)
+        if active:
+            self.manager.db.set_setting(
+                "scheduler_paused_tasks", sorted(self._paused_by_schedule)
+            )
 
     def _resume_from_schedule(self) -> None:
         for task_id in list(self._paused_by_schedule):
@@ -172,6 +180,7 @@ class Scheduler(threading.Thread):
             elif task.state == TaskState.STOPPED:
                 self.manager.start_task(task_id)
         self._paused_by_schedule.clear()
+        self.manager.db.set_setting("scheduler_paused_tasks", [])
 
     def run(self):
         logger.info("[SCHEDULER] Background thread started.")

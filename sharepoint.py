@@ -195,18 +195,40 @@ def extract_manifest_from_html(html: str) -> Optional[str]:
     return transform_url_to_videomanifest(unescaped)
 
 
-def extract_manifest_via_browser(url: str, cookie_header: str = "", user_agent: str = "",
-                                 timeout_ms: int = 35_000) -> Optional[str]:
-    """Fallback: load the SharePoint page in Playwright using user cookies and read g_fileInfo."""
+def _unique_sharepoint_filename(url: str, raw_name: str = "") -> str:
+    """Build a collision-free Windows-safe filename for a SharePoint video link."""
+    import hashlib
+    from utils import sanitize_filename
+    name = str(raw_name or "").strip()
+    for suffix in (" - SharePoint", " - OneDrive", " - Microsoft Stream"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)].strip()
+    if name:
+        safe = sanitize_filename(name)
+        stem, ext = posixpath.splitext(safe)
+        if ext.lower() not in (".mp4", ".mkv", ".webm", ".mov"):
+            return f"{stem}.mp4" if stem else f"{safe}.mp4"
+        return safe
+    digest = hashlib.blake2s(url.encode("utf-8", "ignore"), digest_size=4).hexdigest()
+    return f"SharePoint Video {digest}.mp4"
+
+
+def extract_manifest_and_name_via_browser(
+    url: str,
+    cookie_header: str = "",
+    user_agent: str = "",
+    timeout_ms: int = 35_000,
+) -> tuple[Optional[str], str]:
+    """Load a SharePoint video page in Playwright using user cookies and return (manifest_url, filename)."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        return None
+        return None, _unique_sharepoint_filename(url)
 
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
-        return None
+        return None, _unique_sharepoint_filename(url)
 
     cookies = []
     for part in (cookie_header or "").split(";"):
@@ -240,18 +262,31 @@ def extract_manifest_via_browser(url: str, cookie_header: str = "", user_agent: 
                 )
             except Exception:
                 pass
-            transform_url = page.evaluate(
-                "() => (window.g_fileInfo && (window.g_fileInfo['.transformUrl'] || window.g_fileInfo['.providerCdnTransformUrl'])) || ''"
-            )
+            info = page.evaluate(
+                """() => ({
+                    transformUrl: (window.g_fileInfo && (window.g_fileInfo['.transformUrl'] || window.g_fileInfo['.providerCdnTransformUrl'])) || '',
+                    fileName: (window.g_fileInfo && window.g_fileInfo.FileLeafRef) || document.title || ''
+                })"""
+            ) or {}
             browser.close()
             browser = None
-            return transform_url_to_videomanifest(transform_url) if transform_url else None
+            manifest = transform_url_to_videomanifest(info.get("transformUrl", ""))
+            return manifest, _unique_sharepoint_filename(url, info.get("fileName", ""))
     except Exception as exc:
         logger.warning("[SHAREPOINT] Browser g_fileInfo extraction failed: %s", exc)
-        return None
+        return None, _unique_sharepoint_filename(url)
     finally:
         if browser is not None:
             try:
                 browser.close()
             except Exception:
                 pass
+
+
+def extract_manifest_via_browser(url: str, cookie_header: str = "", user_agent: str = "",
+                                 timeout_ms: int = 35_000) -> Optional[str]:
+    """Fallback: load the SharePoint page in Playwright using user cookies and read g_fileInfo."""
+    manifest, _name = extract_manifest_and_name_via_browser(
+        url, cookie_header=cookie_header, user_agent=user_agent, timeout_ms=timeout_ms
+    )
+    return manifest

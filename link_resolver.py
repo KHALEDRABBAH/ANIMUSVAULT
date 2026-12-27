@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin, urlparse, unquote
 
 import requests
 from bs4 import BeautifulSoup
-from downloader import _sanitize_filename  # C3: centralized sanitization
+from utils import sanitize_filename as _sanitize_filename  # breaks downloader <-> link_resolver cycle
 from integrity import redact_url, redact_text_urls
 
 logger = logging.getLogger(__name__)
@@ -300,9 +300,30 @@ class LinkResolver:
                          redact_url(url), redact_text_urls(str(e)))
         return None
 
+    def _safe_request(self, method: str, url: str, *, stream: bool = False,
+                      timeout: int = 12, max_redirects: int = 6):
+        """Follow redirects manually while validating every hop with _validate_url (SSRF guard)."""
+        from downloader import _validate_url
+        current = url
+        for _ in range(max_redirects + 1):
+            if not _validate_url(current):
+                raise ValueError(f"Blocked unsafe URL or redirect: {redact_url(current)}")
+            resp = self._session.request(
+                method, current, allow_redirects=False, stream=stream, timeout=timeout,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location")
+                resp.close()
+                if not location:
+                    return resp
+                current = urljoin(current, location)
+                continue
+            return resp
+        raise ValueError("Too many redirects while resolving URL.")
+
     def _try_direct(self, url: str) -> Optional[ResolvedLink]:
         try:
-            resp = self._session.head(url, allow_redirects=True, timeout=10)
+            resp = self._safe_request("HEAD", url, timeout=10)
             ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
             cd = resp.headers.get("content-disposition", "")
             cl = resp.headers.get("content-length")
@@ -314,7 +335,7 @@ class LinkResolver:
                 fname = self._parse_cd(cd) or self._guess_filename(str(resp.url))
                 return ResolvedLink(
                     original_url=url, direct_url=str(resp.url),
-                    filename=fname, size=int(cl) if cl else 0,
+                    filename=fname, size=int(cl) if cl and str(cl).isdigit() else 0,
                     engine="requests",
                 )
         except Exception as e:
@@ -344,7 +365,7 @@ class LinkResolver:
 
     def _try_redirect_chain(self, url: str) -> Optional[ResolvedLink]:
         try:
-            resp = self._session.get(url, stream=True, allow_redirects=True, timeout=15)
+            resp = self._safe_request("GET", url, stream=True, timeout=15)
             final = str(resp.url)
             ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
             cd = resp.headers.get("content-disposition", "")
@@ -356,7 +377,7 @@ class LinkResolver:
                 cl = resp.headers.get("content-length")
                 return ResolvedLink(
                     original_url=url, direct_url=final,
-                    filename=fname, size=int(cl) if cl else 0,
+                    filename=fname, size=int(cl) if cl and str(cl).isdigit() else 0,
                     engine="redirect",
                 )
         except Exception as e:
