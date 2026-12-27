@@ -102,20 +102,41 @@ class GoogleDriveHandler(BaseSiteHandler):
         # Primary direct endpoint (bypasses legacy redirect for most files)
         candidate = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
         try:
-            resp = session.get(candidate, headers=SESSION_HEADERS, stream=True, allow_redirects=True, timeout=20)
-            ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-            cd = resp.headers.get("content-disposition", "")
-            if "attachment" in cd or (ct and ct != "text/html"):
-                final_url = str(resp.url)
-                resp.close()
-                return final_url
+            resp = None
+            current = candidate
+            from downloader import _validate_url
+            for _ in range(6):
+                if not _validate_url(current):
+                    logger.warning("[GDRIVE] Blocked unsafe redirect target")
+                    return None
+                resp = session.get(
+                    current, headers=SESSION_HEADERS, stream=True,
+                    allow_redirects=False, timeout=20,
+                )
+                status = getattr(resp, "status_code", 200)
+                if status in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("Location") or resp.headers.get("location")
+                    resp.close()
+                    if not location:
+                        return None
+                    current = urljoin(current, location)
+                    continue
+                break
+            if resp is None:
+                return candidate
+            try:
+                ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                cd = resp.headers.get("content-disposition", "")
+                if "attachment" in cd or (ct and ct != "text/html"):
+                    return str(resp.url)
 
-            # Large files or unconfirmed downloads return an HTML confirmation form
-            html = resp.text[:250_000]
-            resp.close()
-            confirmed = self._parse_confirmation_form(html, str(resp.url))
-            if confirmed:
-                return confirmed
+                # Large files or unconfirmed downloads return an HTML confirmation form
+                html = resp.text[:250_000]
+                confirmed = self._parse_confirmation_form(html, str(resp.url))
+                if confirmed:
+                    return confirmed
+            finally:
+                resp.close()
         except Exception as e:
             logger.warning("[GDRIVE] %s", redact_text_urls(str(e)))
         return candidate

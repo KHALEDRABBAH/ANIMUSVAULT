@@ -270,8 +270,27 @@ class DiscoveryEngine:
             session = cloudscraper.create_scraper()
         for res in candidates[:SIZE_PROBE_LIMIT]:
             try:
-                resp = session.head(res.url, timeout=SIZE_PROBE_TIMEOUT,
-                                    allow_redirects=True, cookies=self._cookies or None)
+                cur_url = res.url
+                resp = None
+                for _hop in range(6):
+                    if self._url_validator and not self._url_validator(cur_url):
+                        resp = None
+                        break
+                    resp = session.head(
+                        cur_url, timeout=SIZE_PROBE_TIMEOUT,
+                        allow_redirects=False, cookies=self._cookies or None,
+                    )
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("Location")
+                        resp.close()
+                        resp = None
+                        if not loc:
+                            break
+                        cur_url = urljoin(cur_url, loc)
+                        continue
+                    break
+                if resp is None:
+                    continue
                 if resp.status_code in (401, 403):
                     res.auth_required = True
                     continue

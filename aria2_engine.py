@@ -1,7 +1,9 @@
 import os
+import re
 import sys
 import time
 import json
+import socket
 import logging
 import zipfile
 import threading
@@ -14,8 +16,40 @@ logger = logging.getLogger(__name__)
 ARIA2_URL = "https://github.com/aria2/aria2/releases/download/release-1.36.0/aria2-1.36.0-win-64bit-build1.zip"
 import hashlib
 import secrets
+from app_brand import resolve_app_data_dir
 
-BIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin")
+
+def _resolve_bin_dir() -> str:
+    """Use bundled bin/ when readable/writable, otherwise local AppData bin/."""
+    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin")
+    if os.path.isfile(os.path.join(bundled, "aria2c.exe")):
+        return bundled
+    try:
+        os.makedirs(bundled, exist_ok=True)
+        probe = os.path.join(bundled, ".write_test")
+        with open(probe, "wb"):
+            pass
+        os.remove(probe)
+        return bundled
+    except OSError:
+        fallback = os.path.join(resolve_app_data_dir(local=True), "bin")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+def _find_free_local_port(preferred: int = 6822) -> int:
+    """Pick the preferred localhost port if free, otherwise an ephemeral free port."""
+    for candidate in (preferred, 0):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", candidate))
+                return int(sock.getsockname()[1])
+        except OSError:
+            continue
+    return preferred
+
+
+BIN_DIR = _resolve_bin_dir()
 ARIA2_EXE = os.path.join(BIN_DIR, "aria2c.exe")
 EXPECTED_HASH = "c82df5415125b438d72443923fea7f5f9fda1f326d0dbfac6aab16d58dbb7bf0"
 
@@ -34,7 +68,7 @@ class Aria2Engine:
         if self._initialized:
             return
             
-        self.port = 6822
+        self.port = _find_free_local_port(6822)
         # P0: Dynamic RPC Secret instead of hardcoded
         self.secret = secrets.token_hex(16)
         self.process = None
@@ -80,6 +114,7 @@ class Aria2Engine:
         cmd = [
             ARIA2_EXE,
             "--enable-rpc",
+            "--rpc-listen-all=false",
             f"--rpc-listen-port={self.port}",
             f"--rpc-secret={self.secret}",
             "--quiet=true",

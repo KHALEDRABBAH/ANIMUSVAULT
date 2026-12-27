@@ -301,7 +301,8 @@ class LinkResolver:
         return None
 
     def _safe_request(self, method: str, url: str, *, stream: bool = False,
-                      timeout: int = 12, max_redirects: int = 6):
+                      timeout: int = 12, max_redirects: int = 6,
+                      headers: Optional[dict] = None):
         """Follow redirects manually while validating every hop with _validate_url (SSRF guard)."""
         from downloader import _validate_url
         current = url
@@ -309,7 +310,8 @@ class LinkResolver:
             if not _validate_url(current):
                 raise ValueError(f"Blocked unsafe URL or redirect: {redact_url(current)}")
             resp = self._session.request(
-                method, current, allow_redirects=False, stream=stream, timeout=timeout,
+                method, current, allow_redirects=False, stream=stream,
+                timeout=timeout, headers=headers,
             )
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location")
@@ -392,7 +394,7 @@ class LinkResolver:
     def _probe_meta(self, url: str) -> tuple[Optional[str], int]:
         """Probe Content-Disposition filename and Content-Length for a resolved direct URL."""
         try:
-            resp = self._session.head(url, allow_redirects=True, timeout=10)
+            resp = self._safe_request("HEAD", url, timeout=10)
             cd = resp.headers.get("content-disposition", "")
             fname = self._parse_cd(cd)
             cl = resp.headers.get("content-length")
@@ -404,9 +406,8 @@ class LinkResolver:
         # Some cloud hosts (e.g. Google Drive / OneDrive) reject HEAD or omit
         # Content-Disposition on HEAD; fall back to a 1-byte Range GET.
         try:
-            resp = self._session.get(
-                url, headers={"Range": "bytes=0-0"}, stream=True,
-                allow_redirects=True, timeout=12,
+            resp = self._safe_request(
+                "GET", url, headers={"Range": "bytes=0-0"}, stream=True, timeout=12,
             )
             cd = resp.headers.get("content-disposition", "")
             fname = self._parse_cd(cd)

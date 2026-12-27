@@ -115,12 +115,20 @@ def _validate_url(url: str) -> bool:
         hostname = parsed.hostname
         if not hostname:
             return False
-        # Resolve hostname and check for private/loopback IPs
+        # Resolve hostname and check for private/loopback/unspecified/multicast/IPv4-mapped IPs
         try:
             for info in socket.getaddrinfo(hostname, None):
                 addr = info[4][0]
                 ip = ipaddress.ip_address(addr)
-                if not _ALLOW_PRIVATE_HOSTS and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved):
+                check_ip = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped else ip
+                if not _ALLOW_PRIVATE_HOSTS and (
+                    check_ip.is_private
+                    or check_ip.is_loopback
+                    or check_ip.is_link_local
+                    or check_ip.is_reserved
+                    or check_ip.is_unspecified
+                    or check_ip.is_multicast
+                ):
                     logger.warning("[SECURITY] Blocked request to private IP: %s -> %s", hostname, addr)
                     return False
         except socket.gaierror:
@@ -277,10 +285,8 @@ class DownloadTask:
         self.allow_insufficient_space = bool(allow_insufficient_space)
         self.space_query = space_query
         scope_host = str(cookie_scope_host or "").lower().strip(".")
-        self.cookie_scope_host = (
-            scope_host if scope_host.endswith(".sharepoint.com")
-            and scope_host != "sharepoint.com" else ""
-        )
+        from sharepoint import _is_sharepoint_host
+        self.cookie_scope_host = scope_host if _is_sharepoint_host(scope_host) else ""
         self.engine = engine
         self.signals = signals or DownloadSignals()
         # A task may normalize/remove sensitive headers for its own transport;
@@ -825,6 +831,35 @@ class DownloadTask:
             self._fail(f"Extraction failed: {res.error}")
             return False
 
+    def _http_request_safe(self, method: str, url: str, *, headers=None,
+                           stream: bool = False, max_redirects: int = 8):
+        """Follow redirects manually while validating every hop with _validate_url."""
+        from urllib.parse import urljoin
+        current = url
+        req_headers = dict(headers or {})
+        fn = self._session.head if method.upper() == "HEAD" else self._session.get
+        for _ in range(max_redirects + 1):
+            if not _validate_url(current):
+                raise ValueError(f"Blocked unsafe URL or redirect: {redact_url(current)}")
+            kwargs = {"headers": req_headers, "allow_redirects": False, "timeout": self.request_timeout}
+            if method.upper() != "HEAD":
+                kwargs["stream"] = stream
+            resp = fn(current, **kwargs)
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = resp.headers.get("Location")
+                if not loc:
+                    return resp
+                resp.close()
+                next_url = urljoin(current, loc)
+                if self.cookie_scope_host:
+                    next_host = (urlparse(next_url).hostname or "").lower().rstrip(".")
+                    if next_host != self.cookie_scope_host:
+                        req_headers = {k: v for k, v in req_headers.items() if k.lower() != "referer"}
+                current = next_url
+                continue
+            return resp
+        raise ValueError(f"Too many redirects while fetching {redact_url(url)}")
+
     def _probe_server(self) -> bool:
         if self._stop_event.is_set():
             return False
@@ -833,11 +868,11 @@ class DownloadTask:
             return False
         headers = {**self.extra_headers}
         try:
-            resp = self._session.head(self.url, headers=headers, allow_redirects=True, timeout=self.request_timeout)
+            resp = self._http_request_safe("HEAD", self.url, headers=headers)
             resp.raise_for_status()
         except Exception:
             try:
-                resp = self._session.get(self.url, headers=headers, stream=True, allow_redirects=True, timeout=self.request_timeout)
+                resp = self._http_request_safe("GET", self.url, headers=headers, stream=True)
             except Exception as e:
                 logger.warning("[TASK-%s] Probe failed: %s",
                                self.task_id, redact_text_urls(str(e)))
@@ -870,10 +905,10 @@ class DownloadTask:
         """Like _probe_server but doesn't fail on ambiguous content-type."""
         headers = {**self.extra_headers}
         try:
-            resp = self._session.head(self.url, headers=headers, allow_redirects=True, timeout=self.request_timeout)
+            resp = self._http_request_safe("HEAD", self.url, headers=headers)
         except Exception:
             try:
-                resp = self._session.get(self.url, headers=headers, stream=True, allow_redirects=True, timeout=self.request_timeout)
+                resp = self._http_request_safe("GET", self.url, headers=headers, stream=True)
             except Exception:
                 return True  # Assume it's fine and let download try
 
@@ -954,14 +989,14 @@ class DownloadTask:
         if existing > 0:
             headers["Range"] = f"bytes={existing}-"
 
-        resp = self._session.get(self.url, headers=headers, stream=True, allow_redirects=True, timeout=self.request_timeout)
+        resp = self._http_request_safe("GET", self.url, headers=headers, stream=True)
 
         if resp.status_code == 416 and existing > 0:
             resp.close()
             os.remove(part_path)
             existing = 0
             headers.pop("Range", None)
-            resp = self._session.get(self.url, headers=headers, stream=True, allow_redirects=True, timeout=self.request_timeout)
+            resp = self._http_request_safe("GET", self.url, headers=headers, stream=True)
 
         resp.raise_for_status()
 
@@ -1373,8 +1408,7 @@ class DownloadTask:
             request_epoch = self._refresh_epoch
             request_mirror_epoch = self._mirror_epoch
             try:
-                resp = self._session.get(self.url, headers=headers, stream=True,
-                                         allow_redirects=True, timeout=self.request_timeout)
+                resp = self._http_request_safe("GET", self.url, headers=headers, stream=True)
                 if resp.status_code == 416:
                     resp.close()
                     if existing > 0:
@@ -2352,8 +2386,9 @@ class DownloadManager:
     @staticmethod
     def _restored_task_headers(task_data: dict, metadata: dict) -> Optional[dict]:
         """Rehydrate only an encrypted, user-authorized SharePoint session."""
+        from sharepoint import _is_sharepoint_host
         host = str(metadata.get("cookie_scope_host") or "").lower().strip(".")
-        if not host.endswith(".sharepoint.com") or host == "sharepoint.com":
+        if not _is_sharepoint_host(host):
             return None
         try:
             from authentication import SessionStore

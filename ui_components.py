@@ -28,9 +28,27 @@ class ProbeThread(QThread):
         self.headers = headers
     def run(self):
         try:
-            r = requests.head(self.url, headers=self.headers, allow_redirects=True, timeout=5)
+            from downloader import _validate_url
+            from urllib.parse import urljoin
+            cur_url = self.url
+            r = None
+            for _ in range(6):
+                if not _validate_url(cur_url):
+                    self.finished.emit({"size": 0, "name": "", "url": self.url})
+                    return
+                r = requests.head(cur_url, headers=self.headers, allow_redirects=False, timeout=5)
+                if r.status_code in (301, 302, 303, 307, 308):
+                    loc = r.headers.get("Location")
+                    r.close()
+                    if not loc:
+                        return
+                    cur_url = urljoin(cur_url, loc)
+                    continue
+                break
+            if r is None:
+                return
             if r.status_code == 405:
-                r = requests.get(self.url, headers=self.headers, stream=True, timeout=5)
+                r = requests.get(cur_url, headers=self.headers, stream=True, allow_redirects=False, timeout=5)
                 r.close()
             
             size = int(r.headers.get('Content-Length', 0))
@@ -1944,9 +1962,9 @@ class SettingsDialog(QDialog):
         self.sound_cb.setChecked(self.mgr.db.get_setting("play_sound", True))
         lay.addWidget(self.sound_cb)
         
-        self.shutdown_cb = QCheckBox(_tr("Shutdown PC when all downloads complete"))
-        self.shutdown_cb.setChecked(self.mgr.db.get_setting("shutdown_on_complete", False))
-        lay.addWidget(self.shutdown_cb)
+        # Unified into post_action_combo under POWER TOOLS & AUTOMATION below;
+        # keep a legacy attribute alias only for callers referencing shutdown_cb.
+        self.shutdown_cb = None
         
         lay.addWidget(separator())
         
@@ -2075,7 +2093,9 @@ class SettingsDialog(QDialog):
         self.post_action_combo.addItem(_tr("Sleep PC"), "sleep")
         self.post_action_combo.addItem(_tr("Hibernate PC"), "hibernate")
         self.post_action_combo.addItem(_tr("Shut down PC (60s warning)"), "shutdown")
-        saved_post = str(self.mgr.db.get_setting("post_queue_action", "none") or "none")
+        saved_post = str(self.mgr.db.get_setting("post_queue_action", "none") or "none").strip().lower()
+        if saved_post == "none" and self.mgr.db.get_setting("shutdown_on_complete", False):
+            saved_post = "shutdown"
         idx_post = self.post_action_combo.findData(saved_post)
         self.post_action_combo.setCurrentIndex(idx_post if idx_post >= 0 else 0)
         post_row.addWidget(self.post_action_combo, 1)
@@ -2200,15 +2220,16 @@ class SettingsDialog(QDialog):
         self.mgr.db.set_setting("connect_timeout_seconds", self.connect_timeout_spin.value())
         self.mgr.db.set_setting("read_timeout_seconds", self.read_timeout_spin.value())
         self.mgr.db.set_setting("performance_mode", self.performance_profile.currentData() or "custom")
-        self.mgr.db.set_setting("shutdown_on_complete", self.shutdown_cb.isChecked())
+        chosen_post = self.post_action_combo.currentData() or "none"
+        self.mgr.db.set_setting("post_queue_action", chosen_post)
+        # Keep legacy flag cleared so the single post_queue_action setting is canonical.
+        self.mgr.db.set_setting("shutdown_on_complete", False)
         self.mgr.db.set_setting("auto_extract_enabled", self.auto_extract_cb.isChecked())
         self.mgr.db.set_setting("auto_extract_delete", self.auto_extract_del_cb.isChecked())
         from authentication.credentials import save_archive_passwords
         if save_archive_passwords(self.archive_pwds_edit.text().strip()):
-            # Always clear any legacy plaintext entry in SQLite
             self.mgr.db.set_setting("archive_passwords", "")
         self.mgr.db.set_setting("defender_scan_enabled", self.defender_scan_cb.isChecked())
-        self.mgr.db.set_setting("post_queue_action", self.post_action_combo.currentData() or "none")
         self.mgr.db.set_setting("chrome_extension_id", self.native_ext_id.text().strip())
         self.mgr.db.set_setting("global_speed_kb", self.speed_spin.value())
         self.mgr.db.set_setting("language", self.lang_cb.currentText())

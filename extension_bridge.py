@@ -236,12 +236,13 @@ class ExtensionBridge(QThread):
                     headers = {k: v for k, v in headers.items() if v}
 
                     if message_type == "sharepoint-session":
+                        from sharepoint import _is_sharepoint_host
                         parsed = urlsplit(url)
                         host = (parsed.hostname or "").lower().rstrip(".")
+                        path_low = (parsed.path or "").lower()
                         if (parsed.scheme.lower() != "https"
-                                or not host.endswith(".sharepoint.com")
-                                or host == "sharepoint.com"
-                                or not parsed.path.lower().endswith("/_layouts/15/stream.aspx")
+                                or not _is_sharepoint_host(host)
+                                or not (path_low.endswith("/_layouts/15/stream.aspx") or "/:v:/" in path_low)
                                 or not headers.get("Cookie")):
                             await websocket.send(json.dumps({
                                 "status": "error",

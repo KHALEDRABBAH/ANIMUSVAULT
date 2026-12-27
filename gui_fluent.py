@@ -894,8 +894,8 @@ class MainWindow(FluentWorkbenchWindow):
         cookie = next((value for key, value in headers.items()
                        if isinstance(key, str) and key.lower() == "cookie"
                        and isinstance(value, str)), "")
-        if (not host.endswith(".sharepoint.com") or host == "sharepoint.com"
-                or not cookie or len(cookie) > 16_384):
+        from sharepoint import _is_sharepoint_host
+        if not _is_sharepoint_host(host) or not cookie or len(cookie) > 16_384:
             return
 
         safe_headers = {key: value for key, value in headers.items()
@@ -2603,9 +2603,33 @@ class MainWindow(FluentWorkbenchWindow):
                                     req_hdrs["Cookie"] = cookie_hdr
                                 if ua:
                                     req_hdrs["User-Agent"] = ua
-                                resp = _req.get(target_url, headers=req_hdrs, timeout=20, allow_redirects=True)
-                                if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
-                                    manifest_url = extract_manifest_from_html(resp.text[:500_000])
+                                from urllib.parse import urljoin
+                                from downloader import _validate_url as _sp_validate
+                                cur_url = target_url
+                                resp = None
+                                for _hop in range(6):
+                                    if not _sp_validate(cur_url):
+                                        resp = None
+                                        break
+                                    resp = _req.get(
+                                        cur_url, headers=req_hdrs, timeout=20,
+                                        allow_redirects=False,
+                                    )
+                                    if resp.status_code in (301, 302, 303, 307, 308):
+                                        loc = resp.headers.get("Location")
+                                        resp.close()
+                                        resp = None
+                                        if not loc:
+                                            break
+                                        cur_url = urljoin(cur_url, loc)
+                                        continue
+                                    break
+                                if resp is not None:
+                                    try:
+                                        if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
+                                            manifest_url = extract_manifest_from_html(resp.text[:500_000])
+                                    finally:
+                                        resp.close()
                             except Exception:
                                 manifest_url = None
                             if not manifest_url:
