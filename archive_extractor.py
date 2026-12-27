@@ -111,12 +111,13 @@ def find_multipart_siblings(filepath: str) -> List[str]:
     return [filepath] if os.path.isfile(filepath) else []
 
 
-def has_incomplete_sibling_parts(filepath: str) -> bool:
-    """Return True if any .part / .partN staging file exists for a sibling volume."""
+def has_incomplete_sibling_parts(
+    filepath: str,
+    pending_filenames: Optional[Iterable[str]] = None,
+) -> bool:
+    """Return True if any sibling volume is still staged on disk OR pending in the queue."""
     folder = os.path.dirname(filepath)
     name = os.path.basename(filepath)
-    if not os.path.isdir(folder):
-        return False
 
     m_rar = _MULTIPART_RAR_RE.match(name)
     m_split = _SPLIT_001_RE.match(name)
@@ -124,6 +125,17 @@ def has_incomplete_sibling_parts(filepath: str) -> bool:
         return False
 
     base = (m_rar.group("base") if m_rar else m_split.group("base")).lower()
+
+    if pending_filenames:
+        for pending in pending_filenames:
+            p_name = os.path.basename(str(pending or ""))
+            p_m = _MULTIPART_RAR_RE.match(p_name) or _SPLIT_001_RE.match(p_name)
+            if p_m and p_m.group("base").lower() == base and p_name.lower() != name.lower():
+                return True
+
+    if not os.path.isdir(folder):
+        return False
+
     for fn in os.listdir(folder):
         low = fn.lower()
         if low.startswith(base) and (low.endswith(".part") or re.search(r"\.part\d+$", low)):
@@ -280,13 +292,14 @@ def extract_archive(
     output_dir: Optional[str] = None,
     passwords: Optional[Iterable[str]] = None,
     delete_after: bool = False,
+    pending_filenames: Optional[Iterable[str]] = None,
 ) -> ExtractionOutcome:
     """Safely extract an archive (single or multi-part) into `output_dir`."""
     if not is_supported_archive(filepath) or not os.path.isfile(filepath):
         return ExtractionOutcome(ok=False, message="Not a supported archive file.")
 
     if is_multipart_archive(filepath):
-        if has_incomplete_sibling_parts(filepath):
+        if has_incomplete_sibling_parts(filepath, pending_filenames=pending_filenames):
             return ExtractionOutcome(ok=False, message="Waiting for remaining archive parts to finish.")
         first_part = find_first_part(filepath)
         if not first_part:

@@ -1,15 +1,48 @@
-import sqlite3
 import json
+import logging
 import os
+import shutil
+import sqlite3
 import threading
 import time
-import logging
-from typing import List, Dict, Any, Optional
+from typing import Any, Dict, List, Optional
+
+from app_brand import resolve_app_data_dir
 
 logger = logging.getLogger(__name__)
 
-# C6 fix: Use absolute path next to the script, not CWD
-_DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nexload.db")
+_LEGACY_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nexload.db")
+
+
+def _compute_default_db_path() -> str:
+    data_dir = resolve_app_data_dir()
+    return os.path.join(data_dir, "nexload.db")
+
+
+def migrate_legacy_db(legacy_path: str, target_path: str) -> bool:
+    """Copy a legacy DB (next to source code) into app-data once without deleting it."""
+    if not legacy_path or not target_path:
+        return False
+    if os.path.abspath(legacy_path) == os.path.abspath(target_path):
+        return False
+    if os.path.exists(target_path) or not os.path.isfile(legacy_path):
+        return False
+    try:
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        shutil.copy2(legacy_path, target_path)
+        for suffix in ("-wal", "-shm"):
+            side = legacy_path + suffix
+            if os.path.isfile(side):
+                shutil.copy2(side, target_path + suffix)
+        logger.info("Migrated legacy database from %s to %s", legacy_path, target_path)
+        return True
+    except OSError as exc:
+        logger.warning("Could not migrate legacy database: %s", exc)
+        return False
+
+
+_APP_DATA_DB_PATH = _compute_default_db_path()
+_DEFAULT_DB_PATH = _APP_DATA_DB_PATH
 
 
 class DatabaseManager:
@@ -21,6 +54,11 @@ class DatabaseManager:
             if cls._instance is None:
                 if db_path is None:
                     db_path = _DEFAULT_DB_PATH
+                    if os.path.abspath(db_path) == os.path.abspath(_APP_DATA_DB_PATH):
+                        migrate_legacy_db(_LEGACY_DB_PATH, db_path)
+                        if not os.path.exists(db_path) and os.path.isfile(_LEGACY_DB_PATH):
+                            db_path = _LEGACY_DB_PATH
+                os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
                 cls._instance = super().__new__(cls)
                 cls._instance.db_path = db_path
                 # H7: Single persistent connection with WAL mode
@@ -202,6 +240,21 @@ class DatabaseManager:
 
     def update_task_progress(self, task_id: str, downloaded: int, total_size: int) -> None:
         self.execute_write("UPDATE tasks SET downloaded = ?, total_size = ? WHERE id = ?", (downloaded, total_size, task_id))
+
+    def update_task_segments(self, task_id: str, segments: Optional[List[dict]]) -> None:
+        """Persist active segment boundaries (for crash-safe dynamic splitting)."""
+        payload = json.dumps(segments) if segments else None
+        self.execute_write("UPDATE tasks SET segments_json = ? WHERE id = ?", (payload, task_id))
+
+    def get_task_segments(self, task_id: str) -> Optional[List[dict]]:
+        rows = self.execute_read("SELECT segments_json FROM tasks WHERE id = ?", (task_id,))
+        if rows and rows[0][0]:
+            try:
+                data = json.loads(rows[0][0])
+                return data if isinstance(data, list) else None
+            except (json.JSONDecodeError, ValueError, TypeError):
+                return None
+        return None
 
     def delete_task(self, task_id: str) -> None:
         self.execute_write("DELETE FROM tasks WHERE id = ?", (task_id,))

@@ -1080,17 +1080,62 @@ class DownloadTask:
             logger.warning("[TASK-%s] Moving pre-existing file to: %s", self.task_id, os.path.basename(stale))
             os.replace(final, stale)
 
+    def _persist_segment_specs(self, specs: List[SegmentSpec]) -> None:
+        """Persist current segment boundaries so dynamic splits survive restarts."""
+        payload = [
+            {"seg_id": s.seg_id, "start": s.start, "end": s.end}
+            for s in sorted(specs, key=lambda x: x.seg_id)
+        ]
+        self.db.update_task_segments(self.task_id, payload)
+
+    def _load_persisted_segment_specs(self) -> Optional[List[SegmentSpec]]:
+        """Reload persisted segment boundaries if they form a gap-free cover of total_size."""
+        if self.total_size <= 0:
+            return None
+        saved = self.db.get_task_segments(self.task_id)
+        if not saved:
+            return None
+        specs: List[SegmentSpec] = []
+        try:
+            for item in saved:
+                seg_id = int(item["seg_id"])
+                start = int(item["start"])
+                end = int(item["end"])
+                if seg_id < 0 or start < 0 or end < start:
+                    return None
+                specs.append(SegmentSpec(
+                    seg_id=seg_id, start=start, end=end,
+                    part_path=f"{self.filepath}.part{seg_id}",
+                ))
+        except (KeyError, TypeError, ValueError):
+            return None
+        ordered = sorted(specs, key=lambda x: x.start)
+        expected_next = 0
+        for s in ordered:
+            if s.start != expected_next:
+                return None
+            expected_next = s.end + 1
+        if expected_next != self.total_size:
+            return None
+        self._active_segment_count = len(specs)
+        return sorted(specs, key=lambda x: x.seg_id)
+
     def _build_segment_specs(self) -> List[SegmentSpec]:
-        """P0-B: deterministic, gap-free, non-overlapping segment layout."""
+        """P0-B: deterministic, gap-free, non-overlapping segment layout (reuses saved splits)."""
+        persisted = self._load_persisted_segment_specs()
+        if persisted:
+            return persisted
         count = max(1, min(self.num_segments, self.total_size)) if self.total_size > 0 else 1
         self._active_segment_count = count
         seg_size = self.total_size // count
-        specs = []
+        specs: List[SegmentSpec] = []
         for i in range(count):
             start = i * seg_size
-            end = (start + seg_size - 1) if i < count - 1 else self.total_size - 1
-            specs.append(SegmentSpec(seg_id=i, start=start, end=end,
-                                     part_path=f"{self.filepath}.part{i}"))
+            end = self.total_size - 1 if i == count - 1 else (start + seg_size - 1)
+            specs.append(SegmentSpec(
+                seg_id=i, start=start, end=end,
+                part_path=f"{self.filepath}.part{i}",
+            ))
         return specs
 
     def _effective_segment_count(self) -> int:
@@ -1224,6 +1269,7 @@ class DownloadTask:
                 "[TASK-%s] Dynamically split segment %d at byte %d -> new segment %d (%d-%d)",
                 self.task_id, best_donor.seg_id, split_point, new_id, split_point, old_end,
             )
+            self._persist_segment_specs(specs)
             return new_spec
 
     def _verify_and_merge(self, specs: List[SegmentSpec]) -> None:
@@ -1295,14 +1341,14 @@ class DownloadTask:
                 logger.warning("[TASK-%s] Could not remove segment file %s: %s",
                                self.task_id, os.path.basename(s.part_path), e)
 
+        self.db.update_task_segments(self.task_id, None)
         self._complete()
 
     def _download_segment(self, spec: SegmentSpec) -> Optional[str]:
         """P0-A/P0-B: download one segment with strict range validation.
         Returns an error string on failure, None on success. Never deletes
         other segments' files."""
-        seg_id, start, end, part_path = spec.seg_id, spec.start, spec.end, spec.part_path
-        expected = spec.expected_size
+        seg_id, start, part_path = spec.seg_id, spec.start, spec.part_path
         headers = {**self.extra_headers}
         self._update_segment_state(seg_id, 'active')
 
@@ -1313,6 +1359,12 @@ class DownloadTask:
             if self._stop_event.is_set():
                 self._update_segment_state(seg_id, 'idle')
                 return None
+
+            # Always snapshot dynamic bounds under _seg_lock so a work-stealing
+            # split performed by another thread is respected immediately on retry.
+            with self._seg_lock:
+                cur_end = spec.end
+                expected = spec.expected_size
 
             existing = os.path.getsize(part_path) if os.path.exists(part_path) else 0
             if existing == expected:
@@ -1336,7 +1388,7 @@ class DownloadTask:
             current_start = start + existing
             if existing > 0:
                 logger.info("[TASK-%s] Segment %d resuming from byte %d.", self.task_id, seg_id, current_start)
-            headers["Range"] = f"bytes={current_start}-{end}"
+            headers["Range"] = f"bytes={current_start}-{cur_end}"
 
             request_epoch = self._refresh_epoch
             request_mirror_epoch = self._mirror_epoch
@@ -1366,7 +1418,7 @@ class DownloadTask:
                     return (f"Segment {seg_id}: server returned {resp.status_code} "
                             f"for a ranged request (expected 206 Partial Content).")
 
-                err = self._validate_range_response(resp, current_start, end, self.total_size)
+                err = self._validate_range_response(resp, current_start, cur_end, self.total_size)
                 if err:
                     resp.close()
                     self._update_segment_state(seg_id, 'error')
@@ -1973,18 +2025,26 @@ class DownloadTask:
             self.downloaded = self.total_size
             return
 
-        # Segmented parts take precedence when present
+        # Segmented parts take precedence when present (honor saved dynamic splits)
         total = 0
         found = False
-        segment_count = self._effective_segment_count()
-        for i in range(segment_count):
-            p = f"{fp}.part{i}"
-            if os.path.exists(p):
-                found = True
-                size = os.path.getsize(p)
-                seg_size = (self.total_size // segment_count) if self.total_size > 0 else size
-                expected = seg_size if i < segment_count - 1 and self.total_size > 0 else max(0, self.total_size - seg_size * (segment_count - 1)) if self.total_size > 0 else size
-                total += min(size, expected) if expected > 0 else size
+        persisted = self._load_persisted_segment_specs()
+        if persisted:
+            for s in persisted:
+                if os.path.exists(s.part_path):
+                    found = True
+                    size = os.path.getsize(s.part_path)
+                    total += min(size, s.expected_size) if s.expected_size > 0 else size
+        else:
+            segment_count = self._effective_segment_count()
+            for i in range(segment_count):
+                p = f"{fp}.part{i}"
+                if os.path.exists(p):
+                    found = True
+                    size = os.path.getsize(p)
+                    seg_size = (self.total_size // segment_count) if self.total_size > 0 else size
+                    expected = seg_size if i < segment_count - 1 and self.total_size > 0 else max(0, self.total_size - seg_size * (segment_count - 1)) if self.total_size > 0 else size
+                    total += min(size, expected) if expected > 0 else size
         if not found:
             single = f"{fp}.part"
             if os.path.exists(single):

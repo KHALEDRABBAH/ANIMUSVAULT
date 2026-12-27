@@ -15,10 +15,41 @@ function readSettings() {
     });
 }
 
-function connectToPort(port, payload) {
+// Bridge protocol v2 (challenge-response): the extension sends only a
+// random nonce first. The local service must prove it knows the bridge
+// token (HMAC over both nonces) before any payload -- token, cookies or
+// URL -- is sent, so probing the port range cannot leak secrets to an
+// unrelated local service squatting on one of the ports.
+function bytesToHex(bytes) {
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomNonceHex() {
+    return bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+async function hmacHex(token, message) {
+    const key = await crypto.subtle.importKey(
+        "raw", new TextEncoder().encode(token),
+        { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const signature = await crypto.subtle.sign(
+        "HMAC", key, new TextEncoder().encode(message));
+    return bytesToHex(new Uint8Array(signature));
+}
+
+function timingSafeEqual(a, b) {
+    if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+}
+
+function connectToPort(port, payload, token) {
     return new Promise((resolve, reject) => {
         let settled = false;
         let opened = false;
+        let stage = "hello";
+        const clientNonce = randomNonceHex();
         const socket = new WebSocket(`ws://127.0.0.1:${port}`);
         const timer = setTimeout(() => finish(new Error("Connection timed out.")), MESSAGE_TIMEOUT_MS);
 
@@ -34,17 +65,44 @@ function connectToPort(port, payload) {
         socket.onopen = () => {
             opened = true;
             try {
-                socket.send(JSON.stringify(payload));
+                // Nonce only: no token, cookies or URL leave the extension
+                // until the peer proves it is ANIMUSVAULT.
+                socket.send(JSON.stringify({
+                    type: "hello", protocol: 2, client_nonce: clientNonce,
+                }));
             } catch (error) {
                 finish(error);
             }
         };
-        socket.onmessage = (event) => {
+        socket.onmessage = async (event) => {
             let response;
             try {
                 response = JSON.parse(event.data);
             } catch (_) {
                 finish(new Error("The app returned an invalid response."));
+                return;
+            }
+            if (stage === "hello") {
+                const serverNonce = typeof response.server_nonce === "string"
+                    ? response.server_nonce : "";
+                if (response.status !== "challenge" || !/^[0-9a-f]{64}$/.test(serverNonce)) {
+                    finish(new Error("Local service is not ANIMUSVAULT."));
+                    return;
+                }
+                try {
+                    const expected = await hmacHex(token,
+                        `animusvault-bridge-v2:server:${clientNonce}:${serverNonce}`);
+                    if (!timingSafeEqual(expected, response.proof)) {
+                        finish(new Error("Local service could not prove it is ANIMUSVAULT."));
+                        return;
+                    }
+                    const auth = await hmacHex(token,
+                        `animusvault-bridge-v2:client:${clientNonce}:${serverNonce}`);
+                    stage = "payload";
+                    socket.send(JSON.stringify({ ...payload, auth }));
+                } catch (error) {
+                    finish(error);
+                }
                 return;
             }
             if (response.status === "ok") finish(null, response);
@@ -77,18 +135,23 @@ function sendViaNativeHost(payload) {
     });
 }
 
-async function sendToApp(payload, token) {
+async function sendToApp(payload, token, options = {}) {
     let lastError = null;
     if (token) {
         for (const port of BRIDGE_PORTS) {
             try {
-                return await connectToPort(port, { ...payload, token });
+                return await connectToPort(port, payload, token);
             } catch (error) {
                 lastError = error;
-                if (/invalid auth token|unsupported message type|invalid request|oversized/i.test(error.message)) {
+                if (/unsupported message type|invalid request|oversized|unsupported url scheme/i.test(error.message)) {
                     throw error;
                 }
             }
+        }
+        // A token test must not silently succeed through the native host:
+        // that would hide a wrong token typed in the popup.
+        if (options.allowNativeFallback === false) {
+            throw new Error(lastError?.message || "ANIMUSVAULT bridge could not be reached.");
         }
     }
     // Auto-fallback to Chrome Native Messaging so ANIMUSVAULT can launch automatically
@@ -326,7 +389,9 @@ async function routeActivePage() {
 }
 
 async function testConnection(token) {
-    return sendToApp({ type: "ping" }, typeof token === "string" ? token.trim() : "");
+    const clean = typeof token === "string" ? token.trim() : "";
+    return sendToApp({ type: "ping" }, clean,
+        clean ? { allowNativeFallback: false } : {});
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {

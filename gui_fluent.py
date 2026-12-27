@@ -1243,14 +1243,10 @@ class MainWindow(FluentWorkbenchWindow):
 
     @Slot()
     def _on_queue_finished(self):
-        action = str(self.mgr.db.get_setting("post_queue_action", "none") or "none").lower()
-        if action == "none" and self.mgr.db.get_setting("shutdown_on_complete", False):
-            action = "shutdown"
-        if action != "none":
-            from post_actions import execute_power_action
-            ok, msg = execute_power_action(action)
-            if ok:
-                self.status_bar.update_entry("status", text=msg)
+        # Power actions are handled centrally in _tick() under the armed-batch
+        # safety guard so historical tasks never trigger shutdown and the user
+        # always gets a confirmation prompt.
+        pass
 
     @Slot(str)
     def _on_complete(self, tid):
@@ -1288,9 +1284,19 @@ class MainWindow(FluentWorkbenchWindow):
                     from archive_extractor import is_supported_archive, extract_archive
                     if is_supported_archive(completed_path):
                         del_after = bool(self.mgr.db.get_setting("auto_extract_delete", False))
-                        def _extract_bg(path=completed_path, name=t.filename, rm=del_after):
+                        raw_pwds = str(self.mgr.db.get_setting("archive_passwords", "") or "")
+                        pwds = [p.strip() for p in raw_pwds.replace(",", "\n").splitlines() if p.strip()]
+                        pending_names = [
+                            task.filename for task in list(self.mgr.tasks.values())
+                            if task.task_id != t.task_id and task.state != TaskState.COMPLETE
+                        ]
+                        def _extract_bg(path=completed_path, name=t.filename, rm=del_after,
+                                        passwords=pwds, pending=pending_names):
                             self.status_update_requested.emit(f"Extracting {name}…")
-                            outcome = extract_archive(path, delete_after=rm)
+                            outcome = extract_archive(
+                                path, delete_after=rm,
+                                passwords=passwords, pending_filenames=pending,
+                            )
                             self.status_update_requested.emit(
                                 f"Extracted {name}: {outcome.message}" if outcome.ok
                                 else f"Extract skipped ({name}): {outcome.message}"
@@ -1952,28 +1958,25 @@ class MainWindow(FluentWorkbenchWindow):
                 and not self._shutdown_batch_failed
             )
             self._shutdown_batch_armed = False
-            if batch_succeeded and self.mgr.db.get_setting("shutdown_on_complete", False):
+            post_action = str(self.mgr.db.get_setting("post_queue_action", "none") or "none").strip().lower()
+            if post_action == "none" and self.mgr.db.get_setting("shutdown_on_complete", False):
+                post_action = "shutdown"
+            if batch_succeeded and post_action in ("sleep", "hibernate", "shutdown"):
                 from PySide6.QtWidgets import QMessageBox
+                labels = {
+                    "shutdown": ("System Shutdown", "All downloads completed. Shut down the PC in 60 seconds?"),
+                    "hibernate": ("System Hibernate", "All downloads completed. Hibernate the PC now?"),
+                    "sleep": ("System Sleep", "All downloads completed. Put the PC to sleep now?"),
+                }
+                dlg_title, dlg_body = labels[post_action]
                 reply = QMessageBox.question(
-                    self,
-                    "System Shutdown",
-                    "All downloads in this queue completed successfully. Shut down the PC in 60 seconds?",
+                    self, dlg_title, dlg_body,
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No,
                 )
                 if reply == QMessageBox.Yes:
-                    command = (
-                        ["shutdown", "/s", "/t", "60"]
-                        if sys.platform == "win32" else ["shutdown", "-h", "+1"]
-                    )
-                    try:
-                        result = subprocess.run(command, shell=False, check=False)
-                        message = (
-                            "Shutdown scheduled."
-                            if result.returncode == 0 else "Could not schedule system shutdown."
-                        )
-                    except OSError as exc:
-                        message = f"Could not schedule system shutdown: {exc}"
+                    from post_actions import execute_power_action
+                    _ok, message = execute_power_action(post_action, delay_seconds=60)
                     self.status_bar.update_entry("status", text=message)
 
     def _on_quick_paste(self):
@@ -2522,8 +2525,50 @@ class MainWindow(FluentWorkbenchWindow):
                     # Stream viewer links contain the server-relative recording
                     # path in their `id` query. Convert only this known pattern;
                     # the resulting REST request still requires the user's session.
-                    from sharepoint import parse_stream_url
+                    from sharepoint import (
+                        is_sharepoint_video_url,
+                        parse_stream_url,
+                        extract_manifest_from_html,
+                        extract_manifest_via_browser,
+                    )
                     sharepoint_file = parse_stream_url(url_str)
+                    if sharepoint_file is None and is_sharepoint_video_url(url_str):
+                        headers = _sharepoint_auth_headers(url_str)
+                        if not headers:
+                            self.status_update_requested.emit(
+                                "SharePoint sign-in was cancelled; no recording was queued."
+                            )
+                            continue
+                        cookie_hdr = next(
+                            (v for k, v in (headers or {}).items() if k.lower() == "cookie"), ""
+                        )
+                        ua = next(
+                            (v for k, v in (headers or {}).items() if k.lower() == "user-agent"), ""
+                        )
+                        manifest_url = extract_manifest_via_browser(
+                            url_str, cookie_header=cookie_hdr, user_agent=ua
+                        )
+                        if not manifest_url:
+                            self.status_update_requested.emit(
+                                "Could not extract SharePoint video stream. Open it in Chrome and click 'Download current page (with session)'."
+                            )
+                            continue
+                        sp_name = "SharePoint Video.mp4"
+                        sp_dir = get_auto_save_dir(sp_name, self.mgr.db)
+                        tid_sp = self._queue_task(
+                            manifest_url,
+                            filename=sp_name,
+                            total_size=0,
+                            engine="yt-dlp",
+                            ytdlp_quality="best",
+                            ytdlp_output_template="SharePoint Video.%(ext)s",
+                            save_dir=sp_dir,
+                            original_url=url_str,
+                            extra_headers=headers,
+                        )
+                        self.mgr.start_task(tid_sp)
+                        self.status_update_requested.emit(f"SharePoint stream started: {sp_name}")
+                        continue
                     if sharepoint_file is not None:
                         headers = _sharepoint_auth_headers(url_str)
                         if not headers:

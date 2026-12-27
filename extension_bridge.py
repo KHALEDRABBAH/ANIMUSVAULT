@@ -1,22 +1,35 @@
 """
 WebSocket bridge to receive URLs from Browser Extensions.
-Listens on ws://127.0.0.1:9898
+Listens on ws://127.0.0.1:9898 (first free port in 9898-9909).
 
-C7 fix: Generates a shared secret token on startup. Extensions must
-send {"token": "<secret>", "url": "..."} for requests to be accepted.
+Authentication is challenge-response (bridge_protocol v2): the client
+sends a nonce, this bridge proves it knows the shared token, and only
+then does the client send a payload carrying an HMAC proof. The token
+itself is never sent over the wire, so probing the port range cannot
+leak the token or site cookies to an unrelated local service.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
 import secrets
 import time
-from typing import Optional
+from collections import deque
+from typing import Iterable, Optional
+from urllib.parse import urlsplit
 
 import websockets
 from PySide6.QtCore import QThread, Signal
 from app_brand import resolve_app_data_dir
+from bridge_protocol import (
+    PROTOCOL_VERSION,
+    is_valid_nonce,
+    new_nonce,
+    server_proof,
+    verify_client_proof,
+)
 from integrity import redact_url
 
 logger = logging.getLogger(__name__)
@@ -29,7 +42,15 @@ class ExtensionBridge(QThread):
     sharepoint_session_received = Signal(str, dict)  # active SharePoint page + user-approved cookies
     sharepoint_manifest_received = Signal(str, dict, dict)  # view-only SharePoint DASH videomanifest
     
-    def __init__(self, auth_token: str, port: int = 9898, parent=None):
+    # Global across all connections: the extension opens a fresh
+    # connection per message, so a per-connection limit limits nothing.
+    _RATE_LIMIT_PER_MINUTE = 120
+    _MAX_CONNECTIONS = 8
+    _EXTENSION_ORIGIN_PREFIXES = (
+        "chrome-extension://", "moz-extension://", "edge-extension://")
+
+    def __init__(self, auth_token: str, port: int = 9898, parent=None,
+                 allowed_extension_ids: Optional[Iterable[str]] = None):
         super().__init__(parent)
         self.port = port
         self.loop: Optional[asyncio.AbstractEventLoop] = None
@@ -37,8 +58,46 @@ class ExtensionBridge(QThread):
         self._running = True
         self._auth_token = auth_token
         self._info_path: Optional[str] = None
-        self._rate_limit = 30  # Max messages per minute per connection
+        self._allowed_extension_ids = {
+            str(eid).strip().strip("/") for eid in (allowed_extension_ids or [])
+            if str(eid).strip()}
+        self._message_times: deque = deque()
+        self._active_connections = 0
         logger.info("[BRIDGE] Extension bridge started with auth token")
+
+    def rotate_token(self, new_token: str) -> None:
+        """Replace the bridge token and refresh the IPC info file.
+
+        Existing connections keep the proof they authenticated with only
+        until their next message, which is checked against the new token.
+        """
+        if not isinstance(new_token, str) or len(new_token) < 16:
+            raise ValueError("Bridge token must be at least 16 characters.")
+        self._auth_token = new_token
+        if self._info_path:
+            self._write_info_file(self._info_path)
+        logger.info("[BRIDGE] Bridge token rotated")
+
+    def _origin_allowed(self, origin: str) -> bool:
+        # No Origin: native host / second-instance IPC. Those still must
+        # pass the challenge-response proof, which is the real barrier.
+        if not origin:
+            return True
+        if not origin.startswith(self._EXTENSION_ORIGIN_PREFIXES):
+            return False
+        if not self._allowed_extension_ids:
+            return True
+        extension_id = origin.split("://", 1)[1].strip("/")
+        return extension_id in self._allowed_extension_ids
+
+    def _rate_limit_exceeded(self) -> bool:
+        now = time.monotonic()
+        while self._message_times and now - self._message_times[0] >= 60:
+            self._message_times.popleft()
+        if len(self._message_times) >= self._RATE_LIMIT_PER_MINUTE:
+            return True
+        self._message_times.append(now)
+        return False
 
     @property
     def auth_token(self) -> str:
@@ -53,40 +112,73 @@ class ExtensionBridge(QThread):
         if request_headers is None:
             request_headers = getattr(websocket, "request_headers", {})
         origin = request_headers.get("Origin", "")
-        if origin and not (origin.startswith("chrome-extension://") or origin.startswith("moz-extension://") or origin.startswith("edge-extension://")):
+        if not self._origin_allowed(origin):
             logger.warning("[SECURITY] Rejected WebSocket connection from untrusted origin: %s", origin)
             return
-            
+        if self._active_connections >= self._MAX_CONNECTIONS:
+            logger.warning("[SECURITY] Rejected WebSocket connection: too many active connections")
+            return
+        self._active_connections += 1
+
         request_path = getattr(request, "path", None) or path or "/"
         logger.info("[BRIDGE] Browser extension connected on %s", request_path)
-        msg_times = []  # Rate limiting: track message timestamps
+        # Challenge-response state: no payload is accepted before hello,
+        # and every payload must carry the HMAC proof for this connection.
+        client_nonce = ""
+        server_nonce = ""
+        authenticated = False
         try:
             async for message in websocket:
                 try:
-                    # Rate limiting: reject if too many messages in the last minute
-                    now = time.monotonic()
-                    msg_times = [t for t in msg_times if now - t < 60]
-                    if len(msg_times) >= self._rate_limit:
-                        logger.warning("[SECURITY] Rate limit exceeded for connection")
+                    if self._rate_limit_exceeded():
+                        logger.warning("[SECURITY] Bridge rate limit exceeded")
                         await websocket.send(json.dumps({
                             "status": "error",
                             "message": "Rate limit exceeded. Please wait."
                         }))
                         continue
-                    msg_times.append(now)
 
                     data = json.loads(message)
                     if not isinstance(data, dict):
                         logger.warning("[BRIDGE] Rejected message — invalid schema")
                         continue
 
-                    # C7: Validate auth token
-                    token = data.get("token", "")
-                    if not isinstance(token, str) or not secrets.compare_digest(token, self._auth_token):
-                        logger.warning("[BRIDGE] Rejected message — invalid auth token")
+                    if "token" in data:
+                        # Protocol v2: the token itself must never be sent.
+                        logger.warning("[BRIDGE] Rejected message carrying a raw token")
                         await websocket.send(json.dumps({
                             "status": "error",
-                            "message": "Invalid auth token"
+                            "message": "Bridge authentication failed",
+                        }))
+                        continue
+
+                    if data.get("type") == "hello":
+                        nonce = data.get("client_nonce", "")
+                        if authenticated or not is_valid_nonce(nonce):
+                            await websocket.send(json.dumps({
+                                "status": "error",
+                                "message": "Bridge authentication failed",
+                            }))
+                            continue
+                        client_nonce = nonce
+                        server_nonce = new_nonce()
+                        authenticated = True
+                        await websocket.send(json.dumps({
+                            "status": "challenge",
+                            "protocol": PROTOCOL_VERSION,
+                            "server_nonce": server_nonce,
+                            "proof": server_proof(
+                                self._auth_token, client_nonce, server_nonce),
+                        }))
+                        continue
+
+                    if not authenticated or not verify_client_proof(
+                            self._auth_token, client_nonce, server_nonce,
+                            data.get("auth")):
+                        logger.warning("[BRIDGE] Rejected message — bad auth proof")
+                        await websocket.send(json.dumps({
+                            "status": "error",
+                            "message": "Bridge authentication failed",
                         }))
                         continue
 
@@ -111,6 +203,21 @@ class ExtensionBridge(QThread):
                             "message": "Invalid or oversized URL",
                         }))
                         continue
+                    scheme = urlsplit(url).scheme.lower()
+                    if message_type in ("download", "youtube"):
+                        scheme_ok = scheme in ("http", "https")
+                    elif message_type == "link":
+                        scheme_ok = scheme in ("http", "https", "magnet") or (
+                            scheme in ("", "file")
+                            and url.lower().endswith(".torrent"))
+                    else:
+                        scheme_ok = scheme == "https"  # SharePoint types
+                    if not scheme_ok:
+                        await websocket.send(json.dumps({
+                            "status": "error",
+                            "message": "Unsupported URL scheme",
+                        }))
+                        continue
 
                     raw_headers = {
                         "User-Agent": data.get("userAgent", ""),
@@ -129,7 +236,6 @@ class ExtensionBridge(QThread):
                     headers = {k: v for k, v in headers.items() if v}
 
                     if message_type == "sharepoint-session":
-                        from urllib.parse import urlsplit
                         parsed = urlsplit(url)
                         host = (parsed.hostname or "").lower().rstrip(".")
                         if (parsed.scheme.lower() != "https"
@@ -207,9 +313,23 @@ class ExtensionBridge(QThread):
             logger.debug("[BRIDGE] Extension connection closed")
         except Exception as e:
             logger.error("[BRIDGE] Extension handler error: %s", e)
+        finally:
+            self._active_connections = max(0, self._active_connections - 1)
+
+    def _write_info_file(self, info_path: str) -> None:
+        """Atomically write {port, token} for native-host / IPC clients."""
+        os.makedirs(os.path.dirname(info_path), exist_ok=True)
+        temp_path = info_path + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as f:
+            json.dump({"port": self.port, "token": self._auth_token}, f)
+        try:
+            os.chmod(temp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(temp_path, info_path)
+        self._info_path = info_path
 
     async def _serve(self):
-        import os
         port_range = range(9898, 9910)
 
         for p in port_range:
@@ -222,15 +342,9 @@ class ExtensionBridge(QThread):
                 logger.info("[BRIDGE] WebSocket server listening on ws://127.0.0.1:%s", self.port)
                 
                 # Write bridge info for IPC
-                save_dir = resolve_app_data_dir()
-                os.makedirs(save_dir, exist_ok=True)
-                info_path = os.path.join(save_dir, ".bridge_info")
-                temp_path = info_path + ".tmp"
+                info_path = os.path.join(resolve_app_data_dir(), ".bridge_info")
                 try:
-                    with open(temp_path, "w", encoding="utf-8") as f:
-                        json.dump({"port": self.port, "token": self._auth_token}, f)
-                    os.replace(temp_path, info_path)
-                    self._info_path = info_path
+                    self._write_info_file(info_path)
                 except Exception as e:
                     logger.error("[BRIDGE] Failed to write .bridge_info: %s", e)
                     
@@ -271,7 +385,6 @@ class ExtensionBridge(QThread):
 
     def _remove_own_info_file(self):
         """Remove the IPC file only after this bridge stops accepting clients."""
-        import os
         info_path = self._info_path or os.path.join(resolve_app_data_dir(), ".bridge_info")
         try:
             with open(info_path, "r", encoding="utf-8") as f:

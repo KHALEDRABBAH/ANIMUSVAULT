@@ -75,10 +75,13 @@ def main() -> None:
                     info = json.load(f)
                 
                 async def send_ipc():
+                    from bridge_protocol import client_handshake
                     async with websockets.connect(f"ws://127.0.0.1:{info['port']}") as ws:
+                        auth = await client_handshake(ws, info["token"])
                         for arg in sys.argv[1:]:
                             if arg.startswith("http") or arg.startswith("magnet:") or arg.endswith(".torrent"):
-                                await ws.send(json.dumps({"type": "link", "token": info["token"], "url": arg}))
+                                await ws.send(json.dumps({"type": "link", "auth": auth, "url": arg}))
+                                await ws.recv()
                 
                 asyncio.run(send_ipc())
                 logger.info("Sent URLs to primary instance.")

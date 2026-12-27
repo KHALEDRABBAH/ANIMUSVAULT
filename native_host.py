@@ -15,6 +15,7 @@ import sys
 import time
 
 from app_brand import resolve_app_data_dir
+from bridge_protocol import client_handshake
 from native_messaging import decode_native_message, encode_native_message
 
 
@@ -46,9 +47,12 @@ def _launch_app() -> None:
 
 async def _forward(payload: dict, info: dict) -> dict:
     import websockets
-    msg = dict(payload)
-    msg["token"] = info["token"]
     async with websockets.connect(f"ws://127.0.0.1:{info['port']}", open_timeout=3) as ws:
+        # Challenge-response: prove token knowledge, never send the token.
+        auth = await asyncio.wait_for(client_handshake(ws, info["token"]), timeout=5)
+        msg = dict(payload)
+        msg.pop("token", None)
+        msg["auth"] = auth
         await ws.send(json.dumps(msg))
         raw = await asyncio.wait_for(ws.recv(), timeout=5)
         return json.loads(raw)

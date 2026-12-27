@@ -2054,6 +2054,14 @@ class SettingsDialog(QDialog):
         self.auto_extract_del_cb.setChecked(bool(self.mgr.db.get_setting("auto_extract_delete", False)))
         lay.addWidget(self.auto_extract_del_cb)
 
+        pwd_row = QHBoxLayout()
+        pwd_row.addWidget(QLabel(_tr("Archive passwords:")))
+        self.archive_pwds_edit = QLineEdit(str(self.mgr.db.get_setting("archive_passwords", "") or ""))
+        self.archive_pwds_edit.setEchoMode(QLineEdit.Password)
+        self.archive_pwds_edit.setPlaceholderText(_tr("Optional, comma-separated"))
+        pwd_row.addWidget(self.archive_pwds_edit, 1)
+        lay.addLayout(pwd_row)
+
         self.defender_scan_cb = QCheckBox(_tr("Scan completed downloads with Windows Defender"))
         self.defender_scan_cb.setChecked(bool(self.mgr.db.get_setting("defender_scan_enabled", False)))
         lay.addWidget(self.defender_scan_cb)
@@ -2193,6 +2201,7 @@ class SettingsDialog(QDialog):
         self.mgr.db.set_setting("shutdown_on_complete", self.shutdown_cb.isChecked())
         self.mgr.db.set_setting("auto_extract_enabled", self.auto_extract_cb.isChecked())
         self.mgr.db.set_setting("auto_extract_delete", self.auto_extract_del_cb.isChecked())
+        self.mgr.db.set_setting("archive_passwords", self.archive_pwds_edit.text().strip())
         self.mgr.db.set_setting("defender_scan_enabled", self.defender_scan_cb.isChecked())
         self.mgr.db.set_setting("post_queue_action", self.post_action_combo.currentData() or "none")
         self.mgr.db.set_setting("chrome_extension_id", self.native_ext_id.text().strip())
