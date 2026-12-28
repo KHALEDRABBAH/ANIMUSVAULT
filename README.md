@@ -1,118 +1,184 @@
-# ANIMUSVAULT (Assaclimi Downloader)
+<div align="center">
+  <img src="docs/assets/animusvault-emblem.png" alt="ANIMUSVAULT emblem" width="84" />
+  <h1>ANIMUSVAULT</h1>
+  <p><strong>Windows desktop download and media extraction manager with a Manifest V3 browser extension.</strong></p>
+  <p><em>EXTRACT ANYTHING. LEAVE NO TRACE.</em></p>
 
-A Windows desktop download and media extraction manager built with **Python**, **PySide6**, and **Fluent UI**, featuring a companion **Manifest V3 browser extension**.
+  <p>
+    <a href="https://github.com/KHALEDRABBAH/assaclimi-downloader/actions/workflows/ci.yml"><img src="https://github.com/KHALEDRABBAH/assaclimi-downloader/actions/workflows/ci.yml/badge.svg" alt="CI workflow status" /></a>
+    <img src="https://img.shields.io/badge/Python-3.11%2B%20(tested%203.14)-3776AB?logo=python&logoColor=white" alt="Python 3.11+" />
+    <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-41CD52?logo=qt&logoColor=white" alt="PySide6 Fluent UI" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
+    <img src="https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Manifest V3 extension" />
+    <img src="https://img.shields.io/badge/Tests-220%20passed-2ea44f" alt="220 pytest tests passed" />
+  </p>
 
-> **Tagline:** *EXTRACT ANYTHING. LEAVE NO TRACE.*
+  <p>
+    <a href="#quickstart">Quickstart</a> ·
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#how-it-works">Architecture</a> ·
+    <a href="#browser-extension">Extension</a> ·
+    <a href="docs/README.md">Docs</a> ·
+    <a href="SECURITY.md">Security</a>
+  </p>
+</div>
 
-## Key Features
+<p align="center">
+  <img src="docs/assets/01-overview.png" alt="ANIMUSVAULT main Fluent Workbench dashboard showing synthetic demo downloads, live Bezier speed graph, KPI cards, and segmented transfer progress bars" width="100%" />
+</p>
+<p align="center"><sub>Real capture of the desktop UI running on an isolated temporary database with synthetic demo transfers.</sub></p>
 
-- **Segmented HTTP/HTTPS engine** with strict `206 Partial Content` and `Content-Range` validation, `.part` staging, atomic finalization, and crash recovery.
-- **Resilience & integrity**: expired signed-URL refresh (with redacted event logging), optional SHA-256 / SHA-1 / MD5 checksum verification, Metalink mirror rotation, and safe duplicate handling (auto-rename on mismatched size, prompt with *Use Existing* / *Download Anyway* preserving `.stale` / *Rename* / *Cancel*).
-- **Media & torrent support**:
-  - `yt-dlp` integration with validated source-format selection and optional FFmpeg merging (`imageio-ffmpeg`).
-  - `aria2` RPC daemon for magnets and `.torrent` files (auto-downloaded with SHA-256 verification and dynamic per-run RPC secret).
-  - SharePoint Stream session handoff via the browser extension (uses user-approved sign-in cookies only).
-- **Webpage discovery & authentication**: multi-layer resource discovery (static HTML, media DOM, OpenGraph/JSON-LD metadata, optional Playwright rendering) with DPAPI-encrypted opt-in credential and session stores.
-- **Bandwidth control & scheduling**: shared global `BandwidthLimiter`, per-site concurrency limits, queue priorities, and time-window bandwidth schedules.
-- **Multi-language UI**: English, Arabic (with RTL layout), French, Spanish, Russian, and Chinese.
-- **Browser extension**: Chrome/Edge Manifest V3 bridge (`browser_extension/`) communicating over authenticated localhost WebSockets (`ws://127.0.0.1:9898-9909`) with YouTube quick-download button and automatic download routing.
+---
+
+## What It Is
+
+**ANIMUSVAULT** (`Assaclimi Downloader`) is a local-first Windows download manager built with **Python**, **PySide6**, and a custom **Fluent UI** workbench. It unifies segmented HTTP/HTTPS downloads, `yt-dlp` media extraction and clip trimming, `aria2` torrents/magnets, webpage resource discovery, and SharePoint session handoff behind a single queue with strict security boundaries.
+
+## Key Capabilities
+
+| Area | What Is Implemented |
+|---|---|
+| **Segmented HTTP Engine** | Multi-segment downloads with strict `206 Partial Content` and `Content-Range` validation, dynamic segment splitting, `.part` staging, atomic finalization, and crash recovery (`engine/downloader.py`). |
+| **Universal Extraction** | Handles direct links, Google Drive/Docs, Dropbox, OneDrive, GitHub, HuggingFace, Gofile, social media (via `yt-dlp`), HLS/DASH manifests, and SharePoint Stream recordings including view-only DASH manifests (`engine/link_resolver.py`, `engine/sharepoint.py`). |
+| **Video Controls & Trimming** | Choose source resolution, extract audio (MP3/M4A/FLAC), pick subtitles, embed thumbnails/metadata, and trim start/end time ranges with FFmpeg (`ui/dialogs/video_format.py`, `engine/video_formats.py`). |
+| **Torrents & Magnets** | Loopback-only `aria2` RPC daemon with dynamic free port selection, per-run secret, and SHA-256 binary verification (`engine/aria2_engine.py`). |
+| **Integrity & Automation** | Streaming SHA-256 / SHA-1 / MD5 verification, Metalink mirror rotation, safe duplicate handling (preserving `.stale`), Zip-Bomb-guarded archive extraction, time-window scheduling, and post-download power actions. |
+| **Browser Companion** | Manifest V3 Chrome/Edge/Brave extension with media sniffer (`chrome.webRequest`), YouTube quick button, authenticated WebSocket v2 bridge (`ws://127.0.0.1:9898-9909`), and Native Messaging auto-launch (`bridge/`, `browser_extension/`). |
+| **Security & Privacy** | Single canonical SSRF guard (`engine.downloader._validate_url`) blocking private/loopback/link-local/IPv4-mapped/unspecified/multicast targets, `allow_redirects=False` on manual hops, URL/token redaction in logs, and Windows DPAPI-encrypted credential/session stores. |
+| **Localization** | 6 languages: English, Arabic (with RTL layout), French, Spanish, Russian, and Chinese (`ui/translations.py`). |
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/02-video-format-dialog.png" alt="Video Format Dialog displaying resolution selection, audio conversion, subtitles, metadata embedding, and start/end clip trimming inputs" />
+      <p align="center"><strong>Format & Clip Trim Dialog</strong><br/><sub>Pick exact source formats, subtitles, audio conversion, or trim a specific <code>From → To</code> segment (demo metadata).</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/03-settings-dialog.png" alt="Settings Dialog showing Balanced performance profile, concurrency limits, retry/timeout settings, and masked browser bridge auth token" />
+      <p align="center"><strong>Settings & Browser Bridge</strong><br/><sub>Performance profiles, per-site concurrency, retry/timeout limits, and masked extension authentication token.</sub></p>
+    </td>
+  </tr>
+</table>
+
+## Quickstart
+
+### Prerequisites
+- Windows 10/11 (DPAPI stores, `.bat` launchers, and PyInstaller bundle target Windows)
+- Python 3.11+ (tested on Python 3.14)
+- Node.js 20+ *(optional, only for `node --check` on extension JS)*
+
+### 1. Clone and install dependencies
+
+```powershell
+git clone https://github.com/KHALEDRABBAH/assaclimi-downloader.git
+cd assaclimi-downloader
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### 2. Run the app
+
+```powershell
+python main.py
+```
+
+Or double-click `Start ANIMUSVAULT.bat`.
+
+### 3. Verify with the test suite
+
+Tests use isolated temporary SQLite databases and local mock HTTP servers — no external sites are contacted:
+
+```powershell
+python -m pytest tests -q --tb=short
+```
+
+### 4. Build the Windows executable (PyInstaller)
+
+```powershell
+python -m PyInstaller --noconfirm --clean ANIMUSVAULT.spec
+```
+
+Output: `dist\ANIMUSVAULT\ANIMUSVAULT.exe` (verified locally: `14.3 MB` executable / `339.69 MB` bundle).
+
+> **Note:** An Inno Setup script is provided at `installer/ANIMUSVAULT.iss`. Compiling `ANIMUSVAULT_Setup.exe` requires Inno Setup 6 (`ISCC.exe`), which is not installed in the default local test environment.
+
+## Browser Extension
+
+1. Start **ANIMUSVAULT**.
+2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
+3. Click **Load unpacked** and select `browser_extension/`.
+4. Open the extension popup, copy the bridge token from **ANIMUSVAULT → Settings**, save it, and click **Test Connection**.
+5. Optional: click **Register Native Host** in Settings so the extension can wake the desktop app automatically when closed.
+
+## How It Works
+
+Every URL enters one canonical pipeline with strict DAG package boundaries (`0` lower-layer imports of `ui/`):
+
+```mermaid
+flowchart TD
+    In["URL / Paste / Extension / Magnet"] --> Norm["discovery/input.py<br/>normalize_input()"]
+    Norm --> Classify{"Input Kind"}
+    Classify -->|"Direct / Metalink"| Guard["engine/downloader.py<br/>_validate_url() SSRF Guard"]
+    Classify -->|"Webpage"| Disc["discovery/engine.py<br/>HTML / DOM / Metadata / Playwright"]
+    Classify -->|"SharePoint / Stream"| SP["engine/sharepoint.py<br/>Session Handoff / DASH Probe"]
+    Classify -->|"Media / Playlist"| Res["engine/link_resolver.py<br/>yt-dlp Formats"]
+    Classify -->|"Magnet / .torrent"| Aria["engine/aria2_engine.py<br/>Loopback RPC"]
+    Disc -->|"Fallback"| Res
+    Disc --> Guard
+    SP --> Guard
+    Res --> Trim["ui/dialogs/video_format.py<br/>Quality & Clip Trim"]
+    Guard --> Seg["Segmented HTTP<br/>206 + .part + Recovery"]
+    Trim --> Media["yt-dlp + FFmpeg"]
+    Aria --> Done["Complete"]
+    Seg --> Verify["engine/integrity.py<br/>Checksum + Archive + Post-Action"]
+    Verify --> Done
+    Media --> Done
+```
+
+More diagrams (source-controlled `.mmd`): [System Context](docs/diagrams/system-context.mmd) · [Engine Pipeline](docs/diagrams/engine-pipeline.mmd) · [Architecture Layers](docs/diagrams/architecture-layers.mmd).
 
 ## Project Structure
 
 ```text
-.github/                GitHub Actions CI (must stay at repo root)
+.github/                GitHub Actions CI (syntax, JS, AST boundaries, pytest) & templates
 main.py                 Entry point, single-instance lock, theme & app startup
 Start ANIMUSVAULT.bat   One-click Windows launcher
-ANIMUSVAULT.spec        PyInstaller build spec
-engine/                 Download engine & backend modules
-  downloader.py         DownloadTask, SSRF guard, range validation
-  download_manager.py   DownloadManager, queue limits, scheduler hooks
-  transfer_core.py      TaskState, SegmentSpec, shared BandwidthLimiter
-  database.py           SQLite persistence (WAL mode) and migrations
-  aria2_engine.py       aria2 RPC wrapper with SHA-256 binary verification
-  link_resolver.py      URL classification and resolver pipeline
-  browser_handler.py    Playwright extraction fallback
-  site_handlers.py      Host-specific direct-link extractors
-  sharepoint.py         SharePoint Stream viewer parser & safe probe
-  video_formats.py      Validated yt-dlp format selection & clip trimming
-  scheduler.py          Queue windows and time-based bandwidth scheduling
-  integrity.py          Streaming hashing, checksum validation, URL redaction
-  archive_extractor.py  Safe archive extraction (Zip-Bomb guarded)
-  post_actions.py       Post-download power actions
-  updater.py            Self-update checker
-  signals.py / utils.py Qt signals & shared helpers
-ui/                     UI / UX layer (views, dialogs, widgets, theme, i18n)
-  gui_fluent.py         Main PySide6 Fluent Workbench window
-  ui_components.py      Backward-compatible dialog/widget re-export barrel
-  card_ui.py            Download card with live mini segment strip
-  diagnostics_ui.py     Diagnostics dialog
-  help_center_ui.py     Help Center dialog
-  app_brand.py          App branding & Fluent token repository
-  app_helpers.py        Pure GUI helpers (resource_path, categories, etc.)
-  translations.py       6-language localization (incl. Arabic RTL)
-  components/           SpeedGraph, MetricCard, SegmentMapWidget, drafts
-  dialogs/              Settings, VideoFormat, Playlist, Discovery, Torrent, Prompts
-bridge/                 Browser extension WebSocket & Native Messaging host
-discovery/              Multi-layer webpage resource discovery & input normalization
-authentication/         DPAPI-encrypted credential and browser session stores
-browser_extension/      Manifest V3 Chrome/Edge companion extension
-pyside6_fluent_ui/      Bundled Fluent 2 design token and theme system
-assets/                 Branding icons, emblem, brand QSS, and SVG icons
+ANIMUSVAULT.spec        PyInstaller build specification
+engine/                 Download engine, DB, resolvers, SSRF guard, paths, integrity
+ui/                     Fluent Workbench window, dialogs, components, theme, 6-lang i18n
+bridge/                 Authenticated WebSocket v2 bridge & Native Messaging host
+discovery/              Canonical URL parser, MIME classifier & page discovery strategies
+authentication/         DPAPI-encrypted credential & browser session stores
+browser_extension/      Manifest V3 Chrome/Edge/Brave companion extension
+pyside6_fluent_ui/      Bundled Fluent 2 design token and theme library
+assets/                 Branding emblem, app icon, QSS, and SVG icons
 installer/              Inno Setup script, version_info.txt, legacy launchers
 scripts/                Developer asset generator scripts
-tests/                  pytest regression suite (220 local tests, no live network)
-docs/                   Architecture, security, user, developer, and troubleshooting docs
+tests/                  220 automated pytest tests (isolated local fixtures)
+docs/                   Architecture, audit, security, user/developer guides, diagrams
 ```
 
-## Quick Start
+## Documentation
 
-### Requirements
+Browse the full documentation hub at **[docs/README.md](docs/README.md)**:
 
-- Windows 10/11 (DPAPI stores and `.bat`/`.vbs` launchers target Windows)
-- Python 3.11+ (tested on Python 3.14)
+- [Architecture Overview](docs/architecture.md) · [Codebase Audit](docs/codebase-audit.md)
+- [User Guide](docs/user_guide.md) · [Developer Guide](docs/developer_guide.md)
+- [Security Architecture](docs/security.md) · [Authentication](docs/authentication.md) · [Web Discovery](docs/web_discovery.md)
+- [Reliability Notes (P0)](docs/P0_NOTES.md) · [Troubleshooting](docs/troubleshooting.md)
 
-### Install & Run
+## Known Limitations & License Status
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\activate
-pip install -r requirements.txt
-python main.py
-```
+- **Windows-only features:** DPAPI-encrypted stores, Native Messaging registry setup, and `.bat`/Inno Setup packaging target Windows 10/11.
+- **Installer build:** `installer/ANIMUSVAULT.iss` is verified syntactically, but `ISCC.exe` must be installed separately to build `ANIMUSVAULT_Setup.exe`.
+- **Large modules (tracked tech debt):** `ui/gui_fluent.py`, `engine/downloader.py`, and `ui/dialogs/settings.py::__init__` remain candidates for incremental decomposition (see [docs/codebase-audit.md](docs/codebase-audit.md)).
+- **License:** No explicit open-source `LICENSE` file has been added yet. Until the maintainer chooses a license, all rights remain reserved by the repository owner.
 
-You can also launch using `Start ANIMUSVAULT.bat` (or legacy launchers in `installer/launchers/`).
+## Contributing & Security
 
-> **Note:** On first torrent/magnet use, `engine/aria2_engine.py` automatically downloads `aria2c.exe` into `bin/` and verifies its SHA-256 checksum.
-
-### Browser Extension Setup
-
-1. Start ANIMUSVAULT.
-2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
-3. Click **Load unpacked** and select the `browser_extension/` folder.
-4. Open the extension popup, paste the bridge token from **ANIMUSVAULT → Settings**, save, and click **Test Connection**.
-
-## Running Tests
-
-The pytest suite uses isolated temporary SQLite databases and local mock HTTP servers (no external websites are contacted):
-
-```powershell
-python -m pytest tests -q
-```
-
-Legacy manual scripts in `tests/` are ignored automatically via `tests/conftest.py`.
-
-## Packaging (Windows)
-
-```powershell
-pyinstaller ANIMUSVAULT.spec
-```
-
-## Security Highlights
-
-- Single canonical SSRF validator (`engine.downloader._validate_url`) blocks loopback, private, link-local, and reserved IPs.
-- Logs redact query strings, tokens, and signed URLs (`engine.integrity.redact_url`).
-- Filenames are sanitized against path traversal and reserved Windows device names.
-- Subprocesses (`aria2c`, `yt-dlp`) use argument lists (`shell=False`).
-- Localhost WebSocket bridge enforces origin checks, per-install auth tokens, payload limits, and rate limiting.
-
-See [docs/security.md](docs/security.md) and [docs/architecture.md](docs/architecture.md) for full details.
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request (includes boundary rules and required verification commands).
+- Review [SECURITY.md](SECURITY.md) for security guarantees and vulnerability reporting guidance.
+- See [CHANGELOG.md](CHANGELOG.md) for version history.

@@ -1,0 +1,11 @@
+flowchart TD
+    Main["main.py<br/>Bootstrap & Lock"] --> UI["ui/<br/>Fluent Workbench, Dialogs, i18n"]
+    Main --> Bridge["bridge/<br/>WebSocket v2 & Native Messaging"]
+    Main --> Engine["engine/<br/>Transfers, DB, Resolvers, Paths"]
+    UI --> Auth["authentication/<br/>DPAPI Credentials & Sessions"]
+    UI --> Discovery["discovery/<br/>Input Parser & Page Strategies"]
+    UI --> Bridge
+    UI --> Engine
+    Auth --> Engine
+    Discovery --> Engine
+    Bridge --> Engine

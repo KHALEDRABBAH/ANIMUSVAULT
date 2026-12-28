@@ -1,0 +1,9 @@
+flowchart LR
+    User["User (Windows 10/11)"] --> Desktop["ANIMUSVAULT Desktop App<br/>(Python + PySide6 Fluent UI)"]
+    User --> Browser["Chrome / Edge / Brave"]
+    Browser --> Ext["Companion Extension<br/>(Manifest V3 + Media Sniffer)"]
+    Ext -->|"Authenticated WebSocket v2<br/>ws://127.0.0.1:9898-9909"| Bridge["bridge/<br/>WebSocket & Native Host"]
+    Bridge --> Desktop
+    Desktop --> Engine["engine/<br/>HTTP / yt-dlp / aria2"]
+    Engine --> Sources["Remote Hosts<br/>(HTTP, YouTube, Drive, Social, SharePoint, Torrents)"]
+    Engine --> Storage["Local Storage<br/>(Downloads, SQLite WAL, DPAPI Stores)"]

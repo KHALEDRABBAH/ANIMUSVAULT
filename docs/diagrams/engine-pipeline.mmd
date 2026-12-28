@@ -1,0 +1,22 @@
+flowchart TD
+    In["URL / Paste / Extension / Magnet"] --> Norm["discovery/input.py<br/>normalize_input()"]
+    Norm --> Classify{"Input Kind"}
+    Classify -->|"Direct / Metalink"| Guard["engine/downloader.py<br/>_validate_url() (SSRF Guard)"]
+    Classify -->|"Webpage"| Disc["discovery/engine.py<br/>HTML / DOM / Metadata / Playwright"]
+    Classify -->|"SharePoint / Stream"| SP["engine/sharepoint.py<br/>Session Handoff / DASH Probe"]
+    Classify -->|"Media / Playlist"| Res["engine/link_resolver.py<br/>yt-dlp Format Inspection"]
+    Classify -->|"Magnet / .torrent"| Aria["engine/aria2_engine.py<br/>RPC Daemon"]
+    Disc -->|"Fallback if empty"| Res
+    Disc --> Guard
+    SP --> Guard
+    Res --> Trim["ui/dialogs/video_format.py<br/>Quality, Audio, Subs, Clip Trim"]
+    Trim --> Runner["Transport Runners"]
+    Guard --> Runner
+    Aria --> Runner
+    Runner --> Seg["Segmented HTTP<br/>206 + Content-Range + .part"]
+    Runner --> Media["yt-dlp + FFmpeg<br/>Merge / Transcode / Cut"]
+    Seg --> Verify["engine/integrity.py<br/>SHA-256 / SHA-1 / MD5"]
+    Media --> Done["Complete"]
+    Verify --> Archive["engine/archive_extractor.py<br/>Zip-Bomb Guarded Extract"]
+    Archive --> Post["engine/post_actions.py<br/>Notify / Open / Sleep / Shutdown"]
+    Post --> Done
