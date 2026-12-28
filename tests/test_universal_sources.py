@@ -118,9 +118,9 @@ def test_dropbox_onedrive_github_huggingface_handlers():
     assert od.endswith("/root/content")
 
     gh = GitHubHandler().extract(
-        "https://github.com/KHALEDRABBAH/assaclimi-downloader/blob/main/README.md", SimpleNamespace()
+        "https://github.com/KHALEDRABBAH/ANIMUSVAULT/blob/main/README.md", SimpleNamespace()
     )
-    assert gh == "https://raw.githubusercontent.com/KHALEDRABBAH/assaclimi-downloader/main/README.md"
+    assert gh == "https://raw.githubusercontent.com/KHALEDRABBAH/ANIMUSVAULT/main/README.md"
 
     hf = HuggingFaceHandler().extract(
         "https://huggingface.co/org/repo/blob/main/model.bin", SimpleNamespace()

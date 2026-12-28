@@ -5,7 +5,7 @@
 #define MyAppName "ANIMUSVAULT"
 #define MyAppVersion "1.3.0"
 #define MyAppPublisher "ANIMUSVAULT"
-#define MyAppURL "https://github.com/KHALEDRABBAH/assaclimi-downloader"
+#define MyAppURL "https://github.com/KHALEDRABBAH/ANIMUSVAULT"
 #define MyAppExeName "ANIMUSVAULT.exe"
 
 [Setup]

@@ -5,7 +5,7 @@
   <p><em>EXTRACT ANYTHING. LEAVE NO TRACE.</em></p>
 
   <p>
-    <a href="https://github.com/KHALEDRABBAH/assaclimi-downloader/actions/workflows/ci.yml"><img src="https://github.com/KHALEDRABBAH/assaclimi-downloader/actions/workflows/ci.yml/badge.svg" alt="CI workflow status" /></a>
+    <a href="https://github.com/KHALEDRABBAH/ANIMUSVAULT/actions/workflows/ci.yml"><img src="https://github.com/KHALEDRABBAH/ANIMUSVAULT/actions/workflows/ci.yml/badge.svg" alt="CI workflow status" /></a>
     <img src="https://img.shields.io/badge/Python-3.11%2B%20(tested%203.14)-3776AB?logo=python&logoColor=white" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-41CD52?logo=qt&logoColor=white" alt="PySide6 Fluent UI" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
@@ -74,8 +74,8 @@
 ### 1. Clone and install dependencies
 
 ```powershell
-git clone https://github.com/KHALEDRABBAH/assaclimi-downloader.git
-cd assaclimi-downloader
+git clone https://github.com/KHALEDRABBAH/ANIMUSVAULT.git
+cd ANIMUSVAULT
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt

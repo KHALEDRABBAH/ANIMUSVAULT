@@ -5,8 +5,8 @@ Thank you for helping improve ANIMUSVAULT. Before submitting changes, please fol
 ## Local Development Setup
 
 ```powershell
-git clone https://github.com/KHALEDRABBAH/assaclimi-downloader.git
-cd assaclimi-downloader
+git clone https://github.com/KHALEDRABBAH/ANIMUSVAULT.git
+cd ANIMUSVAULT
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt pytest
