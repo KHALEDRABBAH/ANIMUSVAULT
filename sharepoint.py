@@ -290,3 +290,106 @@ def extract_manifest_via_browser(url: str, cookie_header: str = "", user_agent: 
         url, cookie_header=cookie_header, user_agent=user_agent, timeout_ms=timeout_ms
     )
     return manifest
+
+
+def inspect_sharepoint_file(sharepoint_file, headers) -> int:
+    """Probe headers/range only; never buffer the recording in memory.
+
+    Cookies live in a tenant-scoped cookie jar. If SharePoint redirects to its
+    file CDN, requests can follow the redirect without forwarding the user's
+    session cookie to that different host.
+    """
+    import re as _re
+    from http.cookies import SimpleCookie
+    from urllib.parse import urljoin, urlsplit
+
+    import requests
+    from requests.cookies import create_cookie
+    from downloader import _validate_url
+
+    endpoint = sharepoint_file.download_url
+    if not _validate_url(endpoint):
+        raise ValueError("The SharePoint download endpoint was rejected as unsafe.")
+    session = requests.Session()
+    request_headers = {}
+    cookie_header = ""
+    for key, value in (headers or {}).items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        lowered = key.lower()
+        if lowered == "cookie":
+            cookie_header = value
+        elif lowered in {"user-agent", "referer"}:
+            request_headers[key] = value
+    request_headers.setdefault("Referer", sharepoint_file.source_url)
+    cookie_data = SimpleCookie()
+    try:
+        cookie_data.load(cookie_header)
+    except Exception:
+        cookie_data = SimpleCookie()
+    for name, morsel in cookie_data.items():
+        cookie = create_cookie(
+            name=name, value=morsel.value,
+            domain=sharepoint_file.tenant_host, path="/", secure=True,
+        )
+        cookie.domain_specified = False
+        cookie.domain_initial_dot = False
+        session.cookies.set_cookie(cookie)
+
+    current_url = endpoint
+    response = None
+    try:
+        for redirect_count in range(6):
+            parsed_current = urlsplit(current_url)
+            if (
+                not _validate_url(current_url)
+                or parsed_current.scheme.lower() != "https"
+                or parsed_current.username is not None
+                or parsed_current.password is not None
+            ):
+                raise ValueError("SharePoint returned an unsafe file redirect.")
+            current_host = (parsed_current.hostname or "").lower()
+            current_headers = dict(request_headers)
+            if current_host != sharepoint_file.tenant_host:
+                current_headers = {
+                    key: value for key, value in current_headers.items()
+                    if key.lower() != "referer"
+                }
+            current_headers["Range"] = "bytes=0-0"
+            response = session.get(
+                current_url, headers=current_headers, stream=True,
+                allow_redirects=False, timeout=(10, 20),
+            )
+            if response.status_code not in (301, 302, 303, 307, 308):
+                break
+            location = response.headers.get("Location")
+            response.close()
+            response = None
+            if not location or redirect_count >= 5:
+                raise OSError("SharePoint returned too many or invalid redirects.")
+            current_url = urljoin(current_url, location)
+
+        if response is None:
+            raise OSError("SharePoint did not return a file response.")
+        if response.status_code in (401, 403):
+            raise PermissionError(
+                "SharePoint did not authorize the file request. Sign in to the account that has access."
+            )
+        if response.status_code not in (200, 206):
+            raise OSError(f"SharePoint returned HTTP {response.status_code}.")
+        content_type = response.headers.get("Content-Type", "").lower()
+        if "text/html" in content_type or "application/json" in content_type:
+            raise PermissionError(
+                "SharePoint returned a sign-in or error page instead of the video."
+            )
+        content_range = response.headers.get("Content-Range", "")
+        match = _re.search(r"/([0-9]+)$", content_range)
+        if match:
+            return int(match.group(1))
+        if response.status_code == 200:
+            return int(response.headers.get("Content-Length", 0) or 0)
+        return 0
+    finally:
+        if response is not None:
+            response.close()
+        session.close()

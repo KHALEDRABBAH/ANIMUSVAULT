@@ -87,4 +87,39 @@ def get_auto_save_dir(filename, db=None):
     return d
 
 
-__all__ = ['_url_basename', '_clipboard_fingerprint', 'resource_path', 'enable_dark_titlebar', 'get_file_category', 'get_auto_save_dir']
+def pick_task_url(res) -> str:
+    """Pick the right URL for the download engine.
+
+    For yt-dlp we normally hand back the original page URL so yt-dlp can run
+    its own extraction. If the resolver rewrote a blocked site (e.g. Spotify),
+    direct_url holds the working replacement URL.
+    """
+    if res.engine == "yt-dlp":
+        if res.original_url != res.direct_url and "spotify.com" in res.original_url:
+            return res.direct_url
+        return res.original_url
+    return res.direct_url
+
+
+def parse_cookie_dict(hdrs: dict | None) -> dict:
+    """Parse a Cookie header dict into a plain {name: value} mapping."""
+    cookies = {}
+    if not hdrs:
+        return cookies
+    raw = next((v for k, v in hdrs.items() if k.lower() == "cookie"), "")
+    for part in (raw or "").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            cookies[k.strip()] = v.strip()
+    return cookies
+
+
+def playlist_index(video, fallback: int = 1) -> int:
+    """Extract a 1-based playlist index from a resolved item's metadata."""
+    try:
+        return max(1, int((getattr(video, "metadata", {}) or {}).get("playlist_index", fallback)))
+    except (TypeError, ValueError):
+        return fallback
+
+
+__all__ = ["_url_basename", "_clipboard_fingerprint", "resource_path", "enable_dark_titlebar", "get_file_category", "get_auto_save_dir", "pick_task_url", "parse_cookie_dict", "playlist_index"]

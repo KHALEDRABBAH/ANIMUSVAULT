@@ -2036,6 +2036,650 @@ class MainWindow(FluentWorkbenchWindow):
             "status", text=f"Started {started} download(s) from Later."
         )
 
+    def _add_discovered_resource(self, res, headers=None):
+        """Add one DiscoveredResource as a download task."""
+        fn = res.name or _url_basename(res.url) or "download"
+        save = get_auto_save_dir(fn, self.mgr.db)
+        space = self._request_space_decision(fn, res.size, save)
+        if space["action"] == "cancel":
+            return
+        self._queue_task(
+            res.url, filename=fn, total_size=res.size,
+            engine="requests", save_dir=space["save_dir"],
+            original_url=res.url, extra_headers=headers,
+            deferred=space["action"] == "later",
+            allow_insufficient_space=space["allow_insufficient"],
+        )
+
+    def _authenticate_page(self, page_url, result):
+        """Offer legitimate sign-in when page resources require authentication."""
+        from urllib.parse import urlsplit
+        domain = (urlsplit(page_url).hostname or "").removeprefix("www.")
+        if not domain:
+            return None
+        needs_auth = any(r.auth_required for r in result.downloadable) or (
+            any("sign-in form" in n.lower() for n in result.notes)
+        )
+        if not needs_auth:
+            return None
+
+        from authentication import SessionStore
+        store = SessionStore()
+        session = store.get(domain)
+        query = {
+            "domain": domain, "has_session": session is not None,
+            "event": threading.Event(), "choice": None,
+            "username": "", "password": "", "remember": False,
+        }
+        self.auth_query_requested.emit(query)
+        if not query["event"].wait(3600):
+            return None
+
+        choice = query["choice"]
+        if choice == "use_session" and session is not None:
+            headers = {"Cookie": session.cookie_header()}
+            if session.user_agent:
+                headers["User-Agent"] = session.user_agent
+            return headers
+
+        if choice == "open_sign_in":
+            from authentication import harvest_browser_session
+            self.status_update_requested.emit(f"Waiting for you to sign in to {domain}…")
+            session = harvest_browser_session(page_url, domain)
+            if session is None:
+                return None
+            store.save(session)
+            headers = {"Cookie": session.cookie_header()}
+            if session.user_agent:
+                headers["User-Agent"] = session.user_agent
+            return headers
+
+        if choice == "enter_credentials":
+            from authentication import CredentialStore
+            cstore = CredentialStore()
+            username, password = query.get("username", ""), query.get("password", "")
+            if not username or not password:
+                cred = cstore.get(domain)
+                if cred is None:
+                    return None
+                username, password = cred.username, cred.password
+                cred.wipe()
+            elif query.get("remember"):
+                cstore.save(domain, username, password)
+            if not username or not password:
+                return None
+            import base64
+            token = base64.b64encode(f"{username}:{password}".encode()).decode()
+            username = password = None
+            return {"Authorization": f"Basic {token}"}
+        return None
+
+    def _sharepoint_auth_headers(self, page_url, extra_headers=None, force_prompt=False):
+        """Load or obtain a user-authorized SharePoint session."""
+        from urllib.parse import urlsplit
+        from authentication import BrowserSession, SessionStore, harvest_browser_session
+
+        domain = (urlsplit(page_url).hostname or "").lower()
+        supplied = {
+            key: value for key, value in (extra_headers or {}).items()
+            if isinstance(key, str) and isinstance(value, str)
+            and key.lower() in {"cookie", "user-agent", "referer"}
+        }
+        if supplied.get("Cookie") or supplied.get("cookie"):
+            if not any(key.lower() == "referer" for key in supplied):
+                supplied["Referer"] = page_url
+            return supplied
+
+        store = SessionStore()
+        session = None if force_prompt else store.get(domain)
+        if session is not None:
+            headers = {"Cookie": session.cookie_header(), "Referer": page_url}
+            if session.user_agent:
+                headers["User-Agent"] = session.user_agent
+            return headers
+
+        query = {
+            "domain": domain, "has_session": store.get(domain) is not None,
+            "browser_only": True,
+            "event": threading.Event(), "choice": None,
+            "username": "", "password": "", "remember": False,
+        }
+        self.auth_query_requested.emit(query)
+        if not query["event"].wait(600):
+            return None
+
+        choice = query["choice"]
+        if choice == "use_session":
+            session = store.get(domain)
+        elif choice == "use_default_browser":
+            import webbrowser
+            waiter = {"event": threading.Event(), "headers": None}
+            with self._sharepoint_session_lock:
+                self._sharepoint_session_waiters.setdefault(domain, []).append(waiter)
+            try:
+                opened = webbrowser.open(page_url, new=2)
+                if not opened:
+                    self.status_update_requested.emit(
+                        "Could not open the default browser. Choose the isolated sign-in window and try again."
+                    )
+                    return None
+                self.status_update_requested.emit(
+                    "Sign in in your default browser, then open the ANIMUSVAULT extension and choose 'Send current SharePoint session'."
+                )
+                if not waiter["event"].wait(300):
+                    self.status_update_requested.emit(
+                        "No SharePoint session arrived. Sign in and use the extension, or retry with the isolated sign-in window."
+                    )
+                    return None
+                headers = dict(waiter.get("headers") or {})
+                cookie_header = headers.get("Cookie", "")
+                from http.cookies import SimpleCookie
+                cookie_data = SimpleCookie()
+                cookie_data.load(cookie_header)
+                cookies = {name: morsel.value for name, morsel in cookie_data.items()}
+                if not cookies:
+                    return None
+                session = BrowserSession(domain, cookies, headers.get("User-Agent", ""))
+            finally:
+                with self._sharepoint_session_lock:
+                    waiters = self._sharepoint_session_waiters.get(domain, [])
+                    if waiter in waiters:
+                        waiters.remove(waiter)
+                    if not waiters:
+                        self._sharepoint_session_waiters.pop(domain, None)
+        elif choice in ("use_isolated_browser", "open_sign_in"):
+            session = harvest_browser_session(
+                page_url,
+                domain,
+                on_status=lambda message: self.status_update_requested.emit(
+                    f"SharePoint: {message}"
+                ),
+            )
+        else:
+            return None
+
+        if session is None:
+            return None
+        store.save(session)
+        headers = {"Cookie": session.cookie_header(), "Referer": page_url}
+        if session.user_agent:
+            headers["User-Agent"] = session.user_agent
+        return headers
+
+    def _merge_saved_session_headers(self, target_url: str, base_headers: Optional[dict]) -> Optional[dict]:
+        """Attach a saved user-authorized SessionStore cookie when none was supplied."""
+        merged = dict(base_headers) if base_headers else {}
+        has_cookie = any(k.lower() == "cookie" and v for k, v in merged.items())
+        if has_cookie:
+            return merged or None
+        try:
+            from urllib.parse import urlsplit
+            from authentication import SessionStore
+            host = (urlsplit(target_url).hostname or "").lower().rstrip(".")
+            if not host:
+                return merged or None
+            store = SessionStore()
+            candidates = [host]
+            if host.startswith("www."):
+                candidates.append(host[4:])
+            parts = host.split(".")
+            if len(parts) > 2:
+                candidates.append(".".join(parts[-2:]))
+            for dom in candidates:
+                sess = store.get(dom)
+                if sess and sess.cookies:
+                    merged["Cookie"] = sess.cookie_header()
+                    if sess.user_agent and not any(k.lower() == "user-agent" for k in merged):
+                        merged["User-Agent"] = sess.user_agent
+                    break
+        except Exception:
+            pass
+        return merged or None
+
+    def _run_page_discovery(self, page_url, page_headers=None):
+        """Analyze a webpage and let the user pick resources, with yt-dlp/browser fallbacks."""
+        from app_helpers import parse_cookie_dict
+        from discovery.engine import DiscoveryEngine
+        from downloader import _validate_url
+        from link_resolver import LinkResolver
+
+        self.status_update_requested.emit(f"Analyzing page: {redact_url(page_url)}…")
+        init_cookies = parse_cookie_dict(page_headers)
+        result = None
+        try:
+            engine = DiscoveryEngine(url_validator=_validate_url, cookies=init_cookies or None)
+            result = engine.analyze(page_url, probe_sizes=True)
+        except Exception as e:
+            logger.error("Discovery failed for %s: %s", redact_url(page_url), redact_text_urls(str(e)))
+
+        auth_headers = self._authenticate_page(page_url, result) if result is not None else None
+        effective_headers = dict(page_headers or {})
+        if auth_headers:
+            effective_headers.update(auth_headers)
+        if auth_headers is not None:
+            try:
+                cookies = parse_cookie_dict(effective_headers)
+                engine = DiscoveryEngine(url_validator=_validate_url, cookies=cookies)
+                result = engine.analyze(page_url, probe_sizes=True)
+            except Exception as e:
+                logger.error("Authenticated discovery failed for %s: %s",
+                             redact_url(page_url), redact_text_urls(str(e)))
+
+        if not result or not result.downloadable:
+            try:
+                self.status_update_requested.emit(f"Checking media extractors for {redact_url(page_url)}…")
+                yt_res = LinkResolver(headers=effective_headers or None)._try_ytdlp(page_url)
+                if yt_res is not None:
+                    return yt_res
+            except Exception as e:
+                logger.debug("yt-dlp fallback failed for %s: %s",
+                             redact_url(page_url), redact_text_urls(str(e)))
+
+            try:
+                self.status_update_requested.emit(f"Scanning rendered page: {redact_url(page_url)}…")
+                cookies = parse_cookie_dict(effective_headers)
+                engine = DiscoveryEngine(url_validator=_validate_url, cookies=cookies or None)
+                result = engine.analyze(page_url, allow_browser=True, probe_sizes=True)
+            except Exception as e:
+                logger.debug("Browser discovery fallback failed for %s: %s",
+                             redact_url(page_url), redact_text_urls(str(e)))
+
+        if not result or not result.downloadable:
+            self.status_update_requested.emit(
+                f"No downloadable resources found on {redact_url(page_url)}…"
+            )
+            return None
+
+        query = {"result": result, "event": threading.Event(), "selected": [],
+                 "auth_headers": effective_headers or None}
+        self.discovery_query_requested.emit(query)
+        if not query["event"].wait(600):
+            return None
+        for res in query["selected"]:
+            try:
+                self._add_discovered_resource(res, headers=effective_headers or None)
+            except Exception as e:
+                logger.error("Error adding discovered resource %s: %s",
+                             redact_url(res.url), redact_text_urls(str(e)))
+        if query["selected"]:
+            self.status_update_requested.emit(
+                f"Added {len(query['selected'])} resource(s) from page"
+            )
+        return None
+
+    def _try_sharepoint_view_only_dash(self, target_url, hdrs, suggested_name):
+        """Fallback for view-only SharePoint recordings via g_fileInfo DASH manifest."""
+        from urllib.parse import urljoin
+        import requests as _req
+        from downloader import _validate_url as _sp_validate
+        from sharepoint import extract_manifest_from_html, extract_manifest_via_browser
+
+        cookie_hdr = next((v for k, v in (hdrs or {}).items() if k.lower() == "cookie"), "")
+        ua = next((v for k, v in (hdrs or {}).items() if k.lower() == "user-agent"), "")
+        manifest_url = None
+        try:
+            req_hdrs = {"Accept": "text/html"}
+            if cookie_hdr:
+                req_hdrs["Cookie"] = cookie_hdr
+            if ua:
+                req_hdrs["User-Agent"] = ua
+            cur_url = target_url
+            resp = None
+            for _hop in range(6):
+                if not _sp_validate(cur_url):
+                    resp = None
+                    break
+                resp = _req.get(cur_url, headers=req_hdrs, timeout=20, allow_redirects=False)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("Location")
+                    resp.close()
+                    resp = None
+                    if not loc:
+                        break
+                    cur_url = urljoin(cur_url, loc)
+                    continue
+                break
+            if resp is not None:
+                try:
+                    if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
+                        manifest_url = extract_manifest_from_html(resp.text[:500_000])
+                finally:
+                    resp.close()
+        except Exception:
+            manifest_url = None
+
+        if not manifest_url:
+            self.status_update_requested.emit(
+                "Direct download is blocked (view-only). Extracting SharePoint DASH stream…"
+            )
+            manifest_url = extract_manifest_via_browser(
+                target_url, cookie_header=cookie_hdr, user_agent=ua
+            )
+        if not manifest_url:
+            return None
+
+        save_dir_vo = get_auto_save_dir(suggested_name, self.mgr.db)
+        base_vo, _ext_vo = os.path.splitext(suggested_name)
+        tid_vo = self._queue_task(
+            manifest_url,
+            filename=suggested_name,
+            total_size=0,
+            engine="yt-dlp",
+            ytdlp_quality="best",
+            ytdlp_output_template=f"{base_vo or 'SharePoint Video'}.%(ext)s",
+            save_dir=save_dir_vo,
+            original_url=target_url,
+            extra_headers=hdrs,
+        )
+        self.mgr.start_task(tid_vo)
+        self.status_update_requested.emit(f"SharePoint view-only stream started: {suggested_name}")
+        return tid_vo
+
+    def _handle_sharepoint_url(self, url_str, extra_headers=None) -> bool:
+        """Handle SharePoint Stream and /:v:/ sharing URLs. Returns True if handled."""
+        from sharepoint import (
+            extract_manifest_and_name_via_browser,
+            inspect_sharepoint_file,
+            is_sharepoint_video_url,
+            parse_stream_url,
+        )
+
+        sharepoint_file = parse_stream_url(url_str)
+        if sharepoint_file is None and is_sharepoint_video_url(url_str):
+            headers = self._sharepoint_auth_headers(url_str, extra_headers=extra_headers)
+            if not headers:
+                self.status_update_requested.emit(
+                    "SharePoint sign-in was cancelled; no recording was queued."
+                )
+                return True
+            cookie_hdr = next((v for k, v in (headers or {}).items() if k.lower() == "cookie"), "")
+            ua = next((v for k, v in (headers or {}).items() if k.lower() == "user-agent"), "")
+            manifest_url, sp_name = extract_manifest_and_name_via_browser(
+                url_str, cookie_header=cookie_hdr, user_agent=ua
+            )
+            if not manifest_url:
+                self.status_update_requested.emit(
+                    "Could not extract SharePoint video stream. Open it in Chrome and click 'Download current page (with session)'."
+                )
+                return True
+            sp_stem = os.path.splitext(sp_name)[0] or "SharePoint Video"
+            sp_dir = get_auto_save_dir(sp_name, self.mgr.db)
+            tid_sp = self._queue_task(
+                manifest_url,
+                filename=sp_name,
+                total_size=0,
+                engine="yt-dlp",
+                ytdlp_quality="best",
+                ytdlp_output_template=f"{sp_stem}.%(ext)s",
+                save_dir=sp_dir,
+                original_url=url_str,
+                extra_headers=headers,
+            )
+            self.mgr.start_task(tid_sp)
+            self.status_update_requested.emit(f"SharePoint stream started: {sp_name}")
+            return True
+
+        if sharepoint_file is None:
+            return False
+
+        headers = self._sharepoint_auth_headers(url_str, extra_headers=extra_headers)
+        if not headers:
+            self.status_update_requested.emit(
+                "SharePoint sign-in was cancelled; no recording was queued."
+            )
+            return True
+
+        try:
+            try:
+                size = inspect_sharepoint_file(sharepoint_file, headers)
+            except PermissionError:
+                if self._try_sharepoint_view_only_dash(url_str, headers, sharepoint_file.filename):
+                    return True
+                from authentication import SessionStore
+                SessionStore().delete(sharepoint_file.tenant_host)
+                headers = self._sharepoint_auth_headers(
+                    url_str, extra_headers=extra_headers, force_prompt=True
+                )
+                if not headers:
+                    self.status_update_requested.emit(
+                        "SharePoint sign-in was not completed; the recording was not added."
+                    )
+                    return True
+                try:
+                    size = inspect_sharepoint_file(sharepoint_file, headers)
+                except PermissionError:
+                    if self._try_sharepoint_view_only_dash(url_str, headers, sharepoint_file.filename):
+                        return True
+                    raise
+            save_dir = get_auto_save_dir(sharepoint_file.filename, self.mgr.db)
+            space = self._request_space_decision(sharepoint_file.filename, size, save_dir)
+            if space["action"] == "cancel":
+                self.status_update_requested.emit("SharePoint recording was not added.")
+                return True
+            task_id = self._queue_task(
+                sharepoint_file.download_url,
+                filename=sharepoint_file.filename,
+                total_size=size,
+                engine="requests",
+                save_dir=space["save_dir"],
+                original_url=sharepoint_file.source_url,
+                extra_headers=headers,
+                cookie_scope_host=sharepoint_file.tenant_host,
+                deferred=space["action"] == "later",
+                allow_insufficient_space=space["allow_insufficient"],
+            )
+            if space["action"] == "download":
+                self.mgr.start_task(task_id)
+            self.status_update_requested.emit(
+                f"SharePoint download started: {sharepoint_file.filename}"
+                if space["action"] == "download"
+                else f"SharePoint recording saved for later: {sharepoint_file.filename}"
+            )
+        except Exception as exc:
+            logger.warning(
+                "SharePoint file inspection failed for %s: %s",
+                redact_url(url_str), redact_text_urls(str(exc)),
+            )
+            if isinstance(exc, PermissionError):
+                message = (
+                    "SharePoint denied access. Confirm this account can open the recording, "
+                    "then retry with the default-browser extension or isolated sign-in window."
+                )
+            elif isinstance(exc, ValueError):
+                message = "This SharePoint recording link could not be read. Copy the recording page link again and retry."
+            else:
+                message = f"SharePoint could not inspect the recording ({type(exc).__name__}). Check your connection and retry."
+            self.status_update_requested.emit(message)
+        return True
+
+    def _handle_media_url(self, result, quality, req_headers, start_immediately: bool) -> bool:
+        """Handle a single non-playlist media URL. Returns True if handled."""
+        if result.engine == "yt-dlp" and result.metadata.get("formats"):
+            save = get_auto_save_dir(result.filename or "video.mp4", self.mgr.db)
+            query = {
+                "result": result,
+                "default_quality": self.mgr.db.get_setting("video_default_quality", "ask"),
+                "save_dir": save,
+                "event": threading.Event(),
+                "selection": None,
+            }
+            self.video_selection_requested.emit(query)
+            if not query["event"].wait(600):
+                self.status_update_requested.emit("Video format selection timed out.")
+                return True
+            selection = query["selection"]
+            if not selection:
+                self.status_update_requested.emit("Video was not queued.")
+                return True
+            save = self._request_space_decision(
+                selection["filename"], selection.get("size") or result.size,
+                selection["save_dir"],
+            )
+            if save["action"] == "cancel":
+                self.status_update_requested.emit("Video was not added.")
+                return True
+            task_id = self._queue_task(
+                result.original_url,
+                filename=selection["filename"],
+                total_size=selection.get("size") or result.size,
+                engine="yt-dlp",
+                ytdlp_quality=selection["quality"],
+                ytdlp_format_selector=selection["selector"],
+                ytdlp_output_template=selection["output_template"],
+                ytdlp_audio_format=selection.get("audio_format", ""),
+                ytdlp_subtitles=selection.get("subtitles", ""),
+                ytdlp_embed_metadata=bool(selection.get("embed_metadata", False)),
+                ytdlp_clip_start=selection.get("clip_start"),
+                ytdlp_clip_end=selection.get("clip_end"),
+                ytdlp_exact_cut=bool(selection.get("exact_cut", True)),
+                save_dir=save["save_dir"],
+                original_url=result.original_url,
+                extra_headers=req_headers,
+                deferred=save["action"] == "later",
+                allow_insufficient_space=save["allow_insufficient"],
+            )
+            if start_immediately and save["action"] == "download":
+                self.mgr.start_task(task_id)
+            self.status_update_requested.emit("Video added to the queue with the selected format.")
+            return True
+
+        if result.engine == "yt-dlp":
+            fn = result.filename or "video.mp4"
+            save = get_auto_save_dir(fn, self.mgr.db)
+            space = self._request_space_decision(fn, result.size, save)
+            if space["action"] == "cancel":
+                self.status_update_requested.emit("Video was not added.")
+                return True
+            task_id = self._queue_task(
+                result.original_url,
+                filename=fn,
+                total_size=result.size,
+                engine="yt-dlp",
+                ytdlp_quality=quality,
+                save_dir=space["save_dir"],
+                original_url=result.original_url,
+                extra_headers=req_headers,
+                deferred=space["action"] == "later",
+                allow_insufficient_space=space["allow_insufficient"],
+            )
+            if start_immediately and space["action"] == "download":
+                self.mgr.start_task(task_id)
+            self.status_update_requested.emit("Media added to the queue.")
+            return True
+
+        if result.engine not in ("requests", "scraper", "redirect"):
+            self.status_update_requested.emit(
+                "Could not extract media. If this link requires sign-in (e.g. Facebook/Instagram), open it in Chrome and click 'Download current page (with session)' in the extension."
+            )
+            return True
+        return False
+
+    def _handle_playlist_result(self, result, resolver, extra_headers, start_immediately: bool):
+        """Select videos and formats for a playlist and queue each chosen item."""
+        from app_helpers import pick_task_url, playlist_index
+        from downloader import _sanitize_filename
+
+        if not result.playlist_items:
+            self.status_update_requested.emit("No videos were found in this playlist.")
+            return
+        query = {"result": result, "event": threading.Event(), "selected": []}
+        self.playlist_selection_requested.emit(query)
+        if not query["event"].wait(600):
+            self.status_update_requested.emit("Playlist selection timed out.")
+            return
+        selected_videos = query["selected"]
+        if not selected_videos:
+            self.status_update_requested.emit("Playlist selection cancelled.")
+            return
+
+        selected_videos = sorted(selected_videos, key=playlist_index)
+        playlist_title = result.metadata.get("title") or result.filename or "Playlist"
+        playlist_items = []
+        for fallback_index, video in enumerate(selected_videos, start=1):
+            idx = playlist_index(video, fallback_index)
+            try:
+                video_result = resolver.resolve(pick_task_url(video))
+            except Exception as exc:
+                logger.warning("Could not inspect playlist item %d: %s",
+                               idx, redact_text_urls(str(exc)))
+                continue
+            if video_result.engine != "yt-dlp" or not video_result.metadata.get("formats"):
+                self.status_update_requested.emit(
+                    f"Could not inspect formats for playlist item {idx}; it was skipped."
+                )
+                continue
+            playlist_items.append({"index": idx, "video": video, "result": video_result})
+        if not playlist_items:
+            self.status_update_requested.emit("No selected playlist videos had inspectable formats.")
+            return
+
+        quality_query = {
+            "items": playlist_items,
+            "title": playlist_title,
+            "event": threading.Event(),
+            "selections": [],
+        }
+        self.playlist_quality_requested.emit(quality_query)
+        if not quality_query["event"].wait(600):
+            self.status_update_requested.emit("Playlist quality selection timed out.")
+            return
+        selections = quality_query["selections"]
+        if not selections:
+            self.status_update_requested.emit("Playlist download cancelled.")
+            return
+
+        folder_name = _sanitize_filename(str(playlist_title))
+        if folder_name == "download":
+            folder_name = "Playlist"
+        base_dir = get_auto_save_dir("playlist.mp4", self.mgr.db)
+        estimate = sum(max(0, int(selection.get("size") or 0)) for selection in selections)
+        space = self._request_space_decision(
+            f"{folder_name} · {len(selections)} videos", estimate, base_dir
+        )
+        if space["action"] == "cancel":
+            self.status_update_requested.emit("Playlist was not added.")
+            return
+        playlist_dir = os.path.join(space["save_dir"], folder_name)
+        try:
+            os.makedirs(playlist_dir, exist_ok=True)
+        except OSError as exc:
+            logger.error("Could not create playlist folder %s: %s", playlist_dir, exc)
+            self.status_update_requested.emit(f"Could not create playlist folder '{folder_name}'.")
+            return
+
+        max_index = max(selection["item"]["index"] for selection in selections)
+        number_width = max(2, len(str(max_index)))
+        added_count = 0
+        for selection in selections:
+            item = selection["item"]
+            video_result = item["result"]
+            prefix = f"{item['index']:0{number_width}d} - "
+            metadata = getattr(item["video"], "metadata", {}) or {}
+            base_filename = os.path.basename(
+                video_result.filename or metadata.get("title") or "Video.mp4"
+            )
+            task_id = self._queue_task(
+                video_result.original_url,
+                filename=prefix + base_filename,
+                total_size=selection.get("size") or video_result.size,
+                engine="yt-dlp",
+                ytdlp_quality=selection["quality"],
+                ytdlp_format_selector=selection["choice"]["selector"],
+                save_dir=playlist_dir,
+                original_url=video_result.original_url,
+                ytdlp_output_template=f"{prefix}%(title)s.%(ext)s",
+                extra_headers=extra_headers,
+                deferred=space["action"] == "later",
+                allow_insufficient_space=space["allow_insufficient"],
+            )
+            if start_immediately and space["action"] == "download":
+                self.mgr.start_task(task_id)
+            added_count += 1
+        self.status_update_requested.emit(
+            f"Added {added_count} of {len(selections)} videos from '{folder_name}'"
+            + (" to Later" if space["action"] == "later" else " to Contracts")
+        )
+
     def _resolve_and_add(
         self,
         urls: list,
@@ -2045,630 +2689,19 @@ class MainWindow(FluentWorkbenchWindow):
         extra_headers: Optional[dict] = None,
         start_immediately: bool = False,
     ):
-        def _pick_task_url(res):
-            """Pick the right URL for the download engine.
-            For yt-dlp we normally hand back the original page URL so yt-dlp
-            can do its own extraction.  BUT if the original URL is from a site
-            that yt-dlp blocks (e.g. Spotify DRM), the resolver already
-            converted it to a YouTube search/URL stored in direct_url."""
-            if res.engine == "yt-dlp":
-                # If the resolver rewrote a blocked URL, direct_url holds the
-                # working YouTube URL; use it instead of the blocked original.
-                if res.original_url != res.direct_url and "spotify.com" in res.original_url:
-                    return res.direct_url
-                return res.original_url
-            return res.direct_url
-
-        def _add_discovered(res, headers=None):
-            """Add one DiscoveredResource as a download task."""
-            fn = res.name or _url_basename(res.url) or "download"
-            save = get_auto_save_dir(fn, self.mgr.db)
-            space = self._request_space_decision(fn, res.size, save)
-            if space["action"] == "cancel":
-                return
-            self._queue_task(
-                res.url, filename=fn, total_size=res.size,
-                engine="requests", save_dir=space["save_dir"],
-                original_url=res.url, extra_headers=headers,
-                deferred=space["action"] == "later",
-                allow_insufficient_space=space["allow_insufficient"],
-            )
-
-        def _authenticate(page_url, result):
-            """Section 9: offer legitimate sign-in when the page/resources
-            require it. Returns a headers dict (Cookie/User-Agent) or None.
-            Runs in the worker thread; dialogs are marshalled to the GUI."""
-            from urllib.parse import urlsplit
-            domain = (urlsplit(page_url).hostname or "").removeprefix("www.")
-            if not domain:
-                return None
-            needs_auth = any(r.auth_required for r in result.downloadable) or \
-                any("sign-in form" in n.lower() for n in result.notes)
-            if not needs_auth:
-                return None
-
-            from authentication import SessionStore
-            store = SessionStore()
-            session = store.get(domain)
-            query = {
-                "domain": domain, "has_session": session is not None,
-                "event": threading.Event(), "choice": None,
-                "username": "", "password": "", "remember": False,
-            }
-            self.auth_query_requested.emit(query)
-            if not query["event"].wait(3600):
-                return None
-
-            choice = query["choice"]
-            if choice == "use_session" and session is not None:
-                headers = {"Cookie": session.cookie_header()}
-                if session.user_agent:
-                    headers["User-Agent"] = session.user_agent
-                return headers
-
-            if choice == "open_sign_in":
-                from authentication import harvest_browser_session
-                self.status_update_requested.emit(
-                    f"Waiting for you to sign in to {domain}…")
-                session = harvest_browser_session(page_url, domain)
-                if session is None:
-                    return None
-                store.save(session)  # opt-in persistence (encrypted)
-                headers = {"Cookie": session.cookie_header()}
-                if session.user_agent:
-                    headers["User-Agent"] = session.user_agent
-                return headers
-
-            if choice == "enter_credentials":
-                from authentication import CredentialStore
-                cstore = CredentialStore()
-                username, password = query.get("username", ""), query.get("password", "")
-                if not username or not password:
-                    cred = cstore.get(domain)
-                    if cred is None:
-                        return None
-                    username, password = cred.username, cred.password
-                    cred.wipe()
-                elif query.get("remember"):
-                    # opt-in persistence, DPAPI-encrypted
-                    cstore.save(domain, username, password)
-                if not username or not password:
-                    return None
-                # credentials are used for HTTP Basic authentication only
-                import base64
-                token = base64.b64encode(
-                    f"{username}:{password}".encode()).decode()
-                username = password = None  # drop local copies
-                return {"Authorization": f"Basic {token}"}
-            return None
-
-        def _sharepoint_auth_headers(page_url, force_prompt=False):
-            """Load or obtain a user-authorized SharePoint session."""
-            from urllib.parse import urlsplit
-            from authentication import BrowserSession, SessionStore, harvest_browser_session
-
-            domain = (urlsplit(page_url).hostname or "").lower()
-            supplied = {
-                key: value for key, value in (extra_headers or {}).items()
-                if isinstance(key, str) and isinstance(value, str)
-                and key.lower() in {"cookie", "user-agent", "referer"}
-            }
-            if supplied.get("Cookie") or supplied.get("cookie"):
-                if not any(key.lower() == "referer" for key in supplied):
-                    supplied["Referer"] = page_url
-                return supplied
-
-            store = SessionStore()
-            session = None if force_prompt else store.get(domain)
-            if session is not None:
-                headers = {"Cookie": session.cookie_header(), "Referer": page_url}
-                if session.user_agent:
-                    headers["User-Agent"] = session.user_agent
-                return headers
-
-            query = {
-                "domain": domain, "has_session": store.get(domain) is not None,
-                "browser_only": True,
-                "event": threading.Event(), "choice": None,
-                "username": "", "password": "", "remember": False,
-            }
-            self.auth_query_requested.emit(query)
-            if not query["event"].wait(600):
-                return None
-
-            choice = query["choice"]
-            if choice == "use_session":
-                session = store.get(domain)
-            elif choice == "use_default_browser":
-                import webbrowser
-                waiter = {"event": threading.Event(), "headers": None}
-                with self._sharepoint_session_lock:
-                    self._sharepoint_session_waiters.setdefault(domain, []).append(waiter)
-                try:
-                    opened = webbrowser.open(page_url, new=2)
-                    if not opened:
-                        self.status_update_requested.emit(
-                            "Could not open the default browser. Choose the isolated sign-in window and try again."
-                        )
-                        return None
-                    self.status_update_requested.emit(
-                        "Sign in in your default browser, then open the ANIMUSVAULT extension and choose 'Send current SharePoint session'."
-                    )
-                    if not waiter["event"].wait(300):
-                        self.status_update_requested.emit(
-                            "No SharePoint session arrived. Sign in and use the extension, or retry with the isolated sign-in window."
-                        )
-                        return None
-                    headers = dict(waiter.get("headers") or {})
-                    cookie_header = headers.get("Cookie", "")
-                    from http.cookies import SimpleCookie
-                    cookie_data = SimpleCookie()
-                    cookie_data.load(cookie_header)
-                    cookies = {name: morsel.value
-                               for name, morsel in cookie_data.items()}
-                    if not cookies:
-                        return None
-                    session = BrowserSession(
-                        domain, cookies, headers.get("User-Agent", "")
-                    )
-                finally:
-                    with self._sharepoint_session_lock:
-                        waiters = self._sharepoint_session_waiters.get(domain, [])
-                        if waiter in waiters:
-                            waiters.remove(waiter)
-                        if not waiters:
-                            self._sharepoint_session_waiters.pop(domain, None)
-            elif choice in ("use_isolated_browser", "open_sign_in"):
-                session = harvest_browser_session(
-                    page_url,
-                    domain,
-                    on_status=lambda message: self.status_update_requested.emit(
-                        f"SharePoint: {message}"
-                    ),
-                )
-            else:
-                return None
-
-            if session is None:
-                return None
-            store.save(session)
-            headers = {"Cookie": session.cookie_header(), "Referer": page_url}
-            if session.user_agent:
-                headers["User-Agent"] = session.user_agent
-            return headers
-
-        def _inspect_sharepoint_file(sharepoint_file, headers):
-            """Probe headers/range only; never buffer the recording in memory.
-
-            Cookies live in a tenant-scoped cookie jar. If SharePoint redirects
-            to its file CDN, requests can follow the redirect without forwarding
-            the user's session cookie to that different host.
-            """
-            import re as _re
-            import requests
-            from http.cookies import SimpleCookie
-            from requests.cookies import create_cookie
-            from urllib.parse import urljoin, urlsplit
-            from downloader import _validate_url
-
-            endpoint = sharepoint_file.download_url
-            if not _validate_url(endpoint):
-                raise ValueError("The SharePoint download endpoint was rejected as unsafe.")
-            session = requests.Session()
-            request_headers = {}
-            cookie_header = ""
-            for key, value in (headers or {}).items():
-                if not isinstance(key, str) or not isinstance(value, str):
-                    continue
-                lowered = key.lower()
-                if lowered == "cookie":
-                    cookie_header = value
-                elif lowered in {"user-agent", "referer"}:
-                    request_headers[key] = value
-            request_headers.setdefault("Referer", sharepoint_file.source_url)
-            cookie_data = SimpleCookie()
-            try:
-                cookie_data.load(cookie_header)
-            except Exception:
-                cookie_data = SimpleCookie()
-            for name, morsel in cookie_data.items():
-                cookie = create_cookie(
-                    name=name, value=morsel.value,
-                    domain=sharepoint_file.tenant_host, path="/", secure=True,
-                )
-                cookie.domain_specified = False
-                cookie.domain_initial_dot = False
-                session.cookies.set_cookie(cookie)
-
-            current_url = endpoint
-            response = None
-            try:
-                for redirect_count in range(6):
-                    parsed_current = urlsplit(current_url)
-                    if (
-                        not _validate_url(current_url)
-                        or parsed_current.scheme.lower() != "https"
-                        or parsed_current.username is not None
-                        or parsed_current.password is not None
-                    ):
-                        raise ValueError("SharePoint returned an unsafe file redirect.")
-                    current_host = (parsed_current.hostname or "").lower()
-                    current_headers = dict(request_headers)
-                    if current_host != sharepoint_file.tenant_host:
-                        current_headers = {
-                            key: value for key, value in current_headers.items()
-                            if key.lower() != "referer"
-                        }
-                    current_headers["Range"] = "bytes=0-0"
-                    response = session.get(
-                        current_url, headers=current_headers, stream=True,
-                        allow_redirects=False, timeout=(10, 20),
-                    )
-                    if response.status_code not in (301, 302, 303, 307, 308):
-                        break
-                    location = response.headers.get("Location")
-                    response.close()
-                    response = None
-                    if not location or redirect_count >= 5:
-                        raise OSError("SharePoint returned too many or invalid redirects.")
-                    current_url = urljoin(current_url, location)
-
-                if response is None:
-                    raise OSError("SharePoint did not return a file response.")
-                if response.status_code in (401, 403):
-                    raise PermissionError(
-                        "SharePoint did not authorize the file request. Sign in to the account that has access."
-                    )
-                if response.status_code not in (200, 206):
-                    raise OSError(f"SharePoint returned HTTP {response.status_code}.")
-                content_type = response.headers.get("Content-Type", "").lower()
-                if "text/html" in content_type or "application/json" in content_type:
-                    raise PermissionError(
-                        "SharePoint returned a sign-in or error page instead of the video."
-                    )
-                content_range = response.headers.get("Content-Range", "")
-                match = _re.search(r"/([0-9]+)$", content_range)
-                if match:
-                    return int(match.group(1))
-                if response.status_code == 200:
-                    return int(response.headers.get("Content-Length", 0) or 0)
-                return 0
-            finally:
-                if response is not None:
-                    response.close()
-                session.close()
-
-        def _merge_saved_session_headers(target_url: str, base_headers: Optional[dict]) -> Optional[dict]:
-            """Attach a saved user-authorized SessionStore cookie when none was supplied."""
-            merged = dict(base_headers) if base_headers else {}
-            has_cookie = any(k.lower() == "cookie" and v for k, v in merged.items())
-            if has_cookie:
-                return merged or None
-            try:
-                from urllib.parse import urlsplit
-                from authentication import SessionStore
-                host = (urlsplit(target_url).hostname or "").lower().rstrip(".")
-                if not host:
-                    return merged or None
-                store = SessionStore()
-                candidates = [host]
-                if host.startswith("www."):
-                    candidates.append(host[4:])
-                parts = host.split(".")
-                if len(parts) > 2:
-                    candidates.append(".".join(parts[-2:]))
-                for dom in candidates:
-                    sess = store.get(dom)
-                    if sess and sess.cookies:
-                        merged["Cookie"] = sess.cookie_header()
-                        if sess.user_agent and not any(k.lower() == "user-agent" for k in merged):
-                            merged["User-Agent"] = sess.user_agent
-                        break
-            except Exception:
-                pass
-            return merged or None
-
-        def _parse_cookie_dict(hdrs: Optional[dict]) -> dict:
-            cookies = {}
-            if not hdrs:
-                return cookies
-            raw = next((v for k, v in hdrs.items() if k.lower() == "cookie"), "")
-            for part in (raw or "").split(";"):
-                if "=" in part:
-                    k, v = part.split("=", 1)
-                    cookies[k.strip()] = v.strip()
-            return cookies
-
-        def _run_discovery(page_url, page_headers=None):
-            """Section 5: analyze a webpage and let the user pick resources.
-
-            Returns a ResolvedLink if static discovery found nothing but yt-dlp
-            successfully extracted media from the page (supporting 1,800+ sites).
-            """
-            from discovery.engine import DiscoveryEngine
-            from downloader import _validate_url
-            from link_resolver import LinkResolver
-            self.status_update_requested.emit(f"Analyzing page: {redact_url(page_url)}…")
-            init_cookies = _parse_cookie_dict(page_headers)
-            result = None
-            try:
-                engine = DiscoveryEngine(url_validator=_validate_url, cookies=init_cookies or None)
-                result = engine.analyze(page_url, probe_sizes=True)
-            except Exception as e:
-                logger.error("Discovery failed for %s: %s", redact_url(page_url), redact_text_urls(str(e)))
-
-            # Section 9: authenticate (only when actually required) and retry
-            auth_headers = _authenticate(page_url, result) if result is not None else None
-            effective_headers = dict(page_headers or {})
-            if auth_headers:
-                effective_headers.update(auth_headers)
-            if auth_headers is not None:
-                try:
-                    cookies = _parse_cookie_dict(effective_headers)
-                    engine = DiscoveryEngine(url_validator=_validate_url, cookies=cookies)
-                    result = engine.analyze(page_url, probe_sizes=True)
-                except Exception as e:
-                    logger.error("Authenticated discovery failed for %s: %s",
-                                 redact_url(page_url), redact_text_urls(str(e)))
-
-            if not result or not result.downloadable:
-                # Universal fallback 1: try yt-dlp (supports 1,800+ video/audio sites & embeds)
-                try:
-                    self.status_update_requested.emit(f"Checking media extractors for {redact_url(page_url)}…")
-                    yt_res = LinkResolver(headers=effective_headers or None)._try_ytdlp(page_url)
-                    if yt_res is not None:
-                        return yt_res
-                except Exception as e:
-                    logger.debug("yt-dlp fallback failed for %s: %s",
-                                 redact_url(page_url), redact_text_urls(str(e)))
-
-                # Universal fallback 2: Playwright network observation for JS-loaded files/streams
-                try:
-                    self.status_update_requested.emit(f"Scanning rendered page: {redact_url(page_url)}…")
-                    cookies = _parse_cookie_dict(effective_headers)
-                    engine = DiscoveryEngine(url_validator=_validate_url, cookies=cookies or None)
-                    result = engine.analyze(page_url, allow_browser=True, probe_sizes=True)
-                except Exception as e:
-                    logger.debug("Browser discovery fallback failed for %s: %s",
-                                 redact_url(page_url), redact_text_urls(str(e)))
-
-            if not result or not result.downloadable:
-                self.status_update_requested.emit(
-                    f"No downloadable resources found on {redact_url(page_url)}…"
-                )
-                return None
-            # Ask the user on the GUI thread (blocking this worker until answered)
-            query = {"result": result, "event": threading.Event(), "selected": [],
-                     "auth_headers": effective_headers or None}
-            self.discovery_query_requested.emit(query)
-            if not query["event"].wait(600):
-                return None
-            for res in query["selected"]:
-                try:
-                    _add_discovered(res, headers=effective_headers or None)
-                except Exception as e:
-                    logger.error("Error adding discovered resource %s: %s",
-                                 redact_url(res.url), redact_text_urls(str(e)))
-            if query["selected"]:
-                self.status_update_requested.emit(
-                    f"Added {len(query['selected'])} resource(s) from page"
-                )
-            return None
-
         def worker():
-            from link_resolver import LinkResolver
+            from app_helpers import pick_task_url
             from discovery.input import InputKind, detect_input_kind
+            from link_resolver import LinkResolver
+
             resolver = LinkResolver(headers=extra_headers)
             for url in urls:
+                url_str = getattr(url, "url", url)
+                kind = getattr(url, "kind", None) or detect_input_kind(url_str)
                 try:
-                    url_str = getattr(url, "url", url)
-                    kind = getattr(url, "kind", None) or detect_input_kind(url_str)
-                    # Stream viewer links contain the server-relative recording
-                    # path in their `id` query. Convert only this known pattern;
-                    # the resulting REST request still requires the user's session.
-                    from sharepoint import (
-                        is_sharepoint_video_url,
-                        parse_stream_url,
-                        extract_manifest_from_html,
-                        extract_manifest_and_name_via_browser,
-                    )
-                    sharepoint_file = parse_stream_url(url_str)
-                    if sharepoint_file is None and is_sharepoint_video_url(url_str):
-                        headers = _sharepoint_auth_headers(url_str)
-                        if not headers:
-                            self.status_update_requested.emit(
-                                "SharePoint sign-in was cancelled; no recording was queued."
-                            )
-                            continue
-                        cookie_hdr = next(
-                            (v for k, v in (headers or {}).items() if k.lower() == "cookie"), ""
-                        )
-                        ua = next(
-                            (v for k, v in (headers or {}).items() if k.lower() == "user-agent"), ""
-                        )
-                        manifest_url, sp_name = extract_manifest_and_name_via_browser(
-                            url_str, cookie_header=cookie_hdr, user_agent=ua
-                        )
-                        if not manifest_url:
-                            self.status_update_requested.emit(
-                                "Could not extract SharePoint video stream. Open it in Chrome and click 'Download current page (with session)'."
-                            )
-                            continue
-                        sp_stem = os.path.splitext(sp_name)[0] or "SharePoint Video"
-                        sp_dir = get_auto_save_dir(sp_name, self.mgr.db)
-                        tid_sp = self._queue_task(
-                            manifest_url,
-                            filename=sp_name,
-                            total_size=0,
-                            engine="yt-dlp",
-                            ytdlp_quality="best",
-                            ytdlp_output_template=f"{sp_stem}.%(ext)s",
-                            save_dir=sp_dir,
-                            original_url=url_str,
-                            extra_headers=headers,
-                        )
-                        self.mgr.start_task(tid_sp)
-                        self.status_update_requested.emit(f"SharePoint stream started: {sp_name}")
-                        continue
-                    if sharepoint_file is not None:
-                        headers = _sharepoint_auth_headers(url_str)
-                        if not headers:
-                            self.status_update_requested.emit(
-                                "SharePoint sign-in was cancelled; no recording was queued."
-                            )
-                            continue
-                        def _try_sharepoint_view_only_dash(target_url, hdrs, suggested_name):
-                            """Fallback for view-only SharePoint recordings via g_fileInfo DASH manifest."""
-                            import requests as _req
-                            from sharepoint import (
-                                extract_manifest_from_html,
-                                extract_manifest_via_browser,
-                            )
-                            cookie_hdr = next(
-                                (v for k, v in (hdrs or {}).items() if k.lower() == "cookie"), ""
-                            )
-                            ua = next(
-                                (v for k, v in (hdrs or {}).items() if k.lower() == "user-agent"), ""
-                            )
-                            manifest_url = None
-                            try:
-                                req_hdrs = {"Accept": "text/html"}
-                                if cookie_hdr:
-                                    req_hdrs["Cookie"] = cookie_hdr
-                                if ua:
-                                    req_hdrs["User-Agent"] = ua
-                                from urllib.parse import urljoin
-                                from downloader import _validate_url as _sp_validate
-                                cur_url = target_url
-                                resp = None
-                                for _hop in range(6):
-                                    if not _sp_validate(cur_url):
-                                        resp = None
-                                        break
-                                    resp = _req.get(
-                                        cur_url, headers=req_hdrs, timeout=20,
-                                        allow_redirects=False,
-                                    )
-                                    if resp.status_code in (301, 302, 303, 307, 308):
-                                        loc = resp.headers.get("Location")
-                                        resp.close()
-                                        resp = None
-                                        if not loc:
-                                            break
-                                        cur_url = urljoin(cur_url, loc)
-                                        continue
-                                    break
-                                if resp is not None:
-                                    try:
-                                        if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
-                                            manifest_url = extract_manifest_from_html(resp.text[:500_000])
-                                    finally:
-                                        resp.close()
-                            except Exception:
-                                manifest_url = None
-                            if not manifest_url:
-                                self.status_update_requested.emit(
-                                    "Direct download is blocked (view-only). Extracting SharePoint DASH stream…"
-                                )
-                                manifest_url = extract_manifest_via_browser(
-                                    target_url, cookie_header=cookie_hdr, user_agent=ua
-                                )
-                            if not manifest_url:
-                                return None
-                            save_dir_vo = get_auto_save_dir(suggested_name, self.mgr.db)
-                            base_vo, _ext_vo = os.path.splitext(suggested_name)
-                            tid_vo = self._queue_task(
-                                manifest_url,
-                                filename=suggested_name,
-                                total_size=0,
-                                engine="yt-dlp",
-                                ytdlp_quality="best",
-                                ytdlp_output_template=f"{base_vo or 'SharePoint Video'}.%(ext)s",
-                                save_dir=save_dir_vo,
-                                original_url=target_url,
-                                extra_headers=hdrs,
-                            )
-                            self.mgr.start_task(tid_vo)
-                            self.status_update_requested.emit(
-                                f"SharePoint view-only stream started: {suggested_name}"
-                            )
-                            return tid_vo
-
-                        try:
-                            try:
-                                size = _inspect_sharepoint_file(sharepoint_file, headers)
-                            except PermissionError:
-                                # First check if the recording is simply view-only (/$value blocked
-                                # while the player DASH manifest is still authorized for this session).
-                                if _try_sharepoint_view_only_dash(url_str, headers, sharepoint_file.filename):
-                                    continue
-                                # Otherwise the saved session may be expired — re-prompt login once.
-                                from authentication import SessionStore
-                                SessionStore().delete(sharepoint_file.tenant_host)
-                                headers = _sharepoint_auth_headers(url_str, force_prompt=True)
-                                if not headers:
-                                    self.status_update_requested.emit(
-                                        "SharePoint sign-in was not completed; the recording was not added."
-                                    )
-                                    continue
-                                try:
-                                    size = _inspect_sharepoint_file(sharepoint_file, headers)
-                                except PermissionError:
-                                    if _try_sharepoint_view_only_dash(url_str, headers, sharepoint_file.filename):
-                                        continue
-                                    raise
-                            save_dir = get_auto_save_dir(sharepoint_file.filename, self.mgr.db)
-                            space = self._request_space_decision(
-                                sharepoint_file.filename, size, save_dir
-                            )
-                            if space["action"] == "cancel":
-                                self.status_update_requested.emit(
-                                    "SharePoint recording was not added."
-                                )
-                                continue
-                            task_id = self._queue_task(
-                                sharepoint_file.download_url,
-                                filename=sharepoint_file.filename,
-                                total_size=size,
-                                engine="requests",
-                                save_dir=space["save_dir"],
-                                original_url=sharepoint_file.source_url,
-                                extra_headers=headers,
-                                cookie_scope_host=sharepoint_file.tenant_host,
-                                deferred=space["action"] == "later",
-                                allow_insufficient_space=space["allow_insufficient"],
-                            )
-                            # A SharePoint link is only opened externally to establish
-                            # the user's authorized session. Once access is verified,
-                            # start the requested recording without making the user
-                            # find and press Start All in the queue.
-                            if space["action"] == "download":
-                                self.mgr.start_task(task_id)
-                            self.status_update_requested.emit(
-                                (
-                                    f"SharePoint download started: {sharepoint_file.filename}"
-                                    if space["action"] == "download" else
-                                    f"SharePoint recording saved for later: {sharepoint_file.filename}"
-                                )
-                            )
-                        except Exception as exc:
-                            logger.warning(
-                                "SharePoint file inspection failed for %s: %s",
-                                redact_url(url_str), redact_text_urls(str(exc)),
-                            )
-                            if isinstance(exc, PermissionError):
-                                message = (
-                                    "SharePoint denied access. Confirm this account can open the recording, "
-                                    "then retry with the default-browser extension or isolated sign-in window."
-                                )
-                            elif isinstance(exc, ValueError):
-                                message = "This SharePoint recording link could not be read. Copy the recording page link again and retry."
-                            else:
-                                message = f"SharePoint could not inspect the recording ({type(exc).__name__}). Check your connection and retry."
-                            self.status_update_requested.emit(message)
+                    if self._handle_sharepoint_url(url_str, extra_headers=extra_headers):
                         continue
 
-                    # Section 4: normalized InputEntry (metalink expansion etc.)
                     if kind == InputKind.DIRECT_URL and getattr(url, "expected_checksum", ""):
                         fn = url.filename or _url_basename(url_str)
                         save = get_auto_save_dir(fn, self.mgr.db)
@@ -2682,14 +2715,11 @@ class MainWindow(FluentWorkbenchWindow):
                         )
                         continue
 
-                    req_headers = _merge_saved_session_headers(url_str, extra_headers)
+                    req_headers = self._merge_saved_session_headers(url_str, extra_headers)
                     url_resolver = LinkResolver(headers=req_headers) if req_headers != extra_headers else resolver
 
-                    # Section 5/6: webpages go to discovery first; if static
-                    # discovery finds nothing, _run_discovery falls back to
-                    # yt-dlp (1,800+ sites) and Playwright network observation.
                     if kind == InputKind.WEBPAGE_URL:
-                        fallback_media = _run_discovery(url_str, page_headers=req_headers)
+                        fallback_media = self._run_page_discovery(url_str, page_headers=req_headers)
                         if fallback_media is None:
                             continue
                         result = fallback_media
@@ -2698,83 +2728,7 @@ class MainWindow(FluentWorkbenchWindow):
                         result = url_resolver.resolve(url_str)
 
                     if kind == InputKind.MEDIA_URL and not result.is_playlist:
-                        if result.engine == "yt-dlp" and result.metadata.get("formats"):
-                            save = get_auto_save_dir(result.filename or "video.mp4", self.mgr.db)
-                            query = {
-                                "result": result,
-                                "default_quality": self.mgr.db.get_setting("video_default_quality", "ask"),
-                                "save_dir": save,
-                                "event": threading.Event(),
-                                "selection": None,
-                            }
-                            self.video_selection_requested.emit(query)
-                            if not query["event"].wait(600):
-                                self.status_update_requested.emit("Video format selection timed out.")
-                                continue
-                            selection = query["selection"]
-                            if not selection:
-                                self.status_update_requested.emit("Video was not queued.")
-                                continue
-                            save = self._request_space_decision(
-                                selection["filename"], selection.get("size") or result.size,
-                                selection["save_dir"],
-                            )
-                            if save["action"] == "cancel":
-                                self.status_update_requested.emit("Video was not added.")
-                                continue
-                            task_id = self._queue_task(
-                                result.original_url,
-                                filename=selection["filename"],
-                                total_size=selection.get("size") or result.size,
-                                engine="yt-dlp",
-                                ytdlp_quality=selection["quality"],
-                                ytdlp_format_selector=selection["selector"],
-                                ytdlp_output_template=selection["output_template"],
-                                ytdlp_audio_format=selection.get("audio_format", ""),
-                                ytdlp_subtitles=selection.get("subtitles", ""),
-                                ytdlp_embed_metadata=bool(selection.get("embed_metadata", False)),
-                                ytdlp_clip_start=selection.get("clip_start"),
-                                ytdlp_clip_end=selection.get("clip_end"),
-                                ytdlp_exact_cut=bool(selection.get("exact_cut", True)),
-                                save_dir=save["save_dir"],
-                                original_url=result.original_url,
-                                extra_headers=req_headers,
-                                deferred=save["action"] == "later",
-                                allow_insufficient_space=save["allow_insufficient"],
-                            )
-                            if start_immediately and save["action"] == "download":
-                                self.mgr.start_task(task_id)
-                            self.status_update_requested.emit(
-                                "Video added to the queue with the selected format."
-                            )
-                            continue
-                        elif result.engine == "yt-dlp":
-                            fn = result.filename or "video.mp4"
-                            save = get_auto_save_dir(fn, self.mgr.db)
-                            space = self._request_space_decision(fn, result.size, save)
-                            if space["action"] == "cancel":
-                                self.status_update_requested.emit("Video was not added.")
-                                continue
-                            task_id = self._queue_task(
-                                result.original_url,
-                                filename=fn,
-                                total_size=result.size,
-                                engine="yt-dlp",
-                                ytdlp_quality=quality,
-                                save_dir=space["save_dir"],
-                                original_url=result.original_url,
-                                extra_headers=req_headers,
-                                deferred=space["action"] == "later",
-                                allow_insufficient_space=space["allow_insufficient"],
-                            )
-                            if start_immediately and space["action"] == "download":
-                                self.mgr.start_task(task_id)
-                            self.status_update_requested.emit("Media added to the queue.")
-                            continue
-                        elif result.engine not in ("requests", "scraper", "redirect"):
-                            self.status_update_requested.emit(
-                                "Could not extract media. If this link requires sign-in (e.g. Facebook/Instagram), open it in Chrome and click 'Download current page (with session)' in the extension."
-                            )
+                        if self._handle_media_url(result, quality, req_headers, start_immediately):
                             continue
                     if kind == InputKind.PLAYLIST_URL and not result.is_playlist:
                         self.status_update_requested.emit(
@@ -2782,158 +2736,26 @@ class MainWindow(FluentWorkbenchWindow):
                         )
                         continue
                     if result.is_playlist:
-                        if not result.playlist_items:
-                            self.status_update_requested.emit("No videos were found in this playlist.")
-                            continue
-                        query = {
-                            "result": result,
-                            "event": threading.Event(),
-                            "selected": [],
-                        }
-                        self.playlist_selection_requested.emit(query)
-                        if not query["event"].wait(600):
-                            self.status_update_requested.emit("Playlist selection timed out.")
-                            continue
-                        selected_videos = query["selected"]
-                        if not selected_videos:
-                            self.status_update_requested.emit("Playlist selection cancelled.")
-                            continue
+                        self._handle_playlist_result(result, resolver, extra_headers, start_immediately)
+                        continue
 
-                        from downloader import _sanitize_filename
-
-                        def _playlist_index(video, fallback=1):
-                            try:
-                                return max(1, int(
-                                    (getattr(video, "metadata", {}) or {}).get("playlist_index", fallback)
-                                ))
-                            except (TypeError, ValueError):
-                                return fallback
-
-                        selected_videos = sorted(selected_videos, key=_playlist_index)
-                        playlist_title = (
-                            result.metadata.get("title") or result.filename or "Playlist"
-                        )
-                        # Resolve each selected item once so the quality dialog can
-                        # compare real format sizes before anything enters the queue.
-                        playlist_items = []
-                        for fallback_index, video in enumerate(selected_videos, start=1):
-                            playlist_index = _playlist_index(video, fallback_index)
-                            try:
-                                video_result = resolver.resolve(_pick_task_url(video))
-                            except Exception as exc:
-                                logger.warning(
-                                    "Could not inspect playlist item %d: %s",
-                                    playlist_index, redact_text_urls(str(exc)),
-                                )
-                                continue
-                            if video_result.engine != "yt-dlp" or not video_result.metadata.get("formats"):
-                                self.status_update_requested.emit(
-                                    f"Could not inspect formats for playlist item {playlist_index}; it was skipped."
-                                )
-                                continue
-                            playlist_items.append({
-                                "index": playlist_index,
-                                "video": video,
-                                "result": video_result,
-                            })
-                        if not playlist_items:
-                            self.status_update_requested.emit(
-                                "No selected playlist videos had inspectable formats."
-                            )
-                            continue
-
-                        quality_query = {
-                            "items": playlist_items,
-                            "title": playlist_title,
-                            "event": threading.Event(),
-                            "selections": [],
-                        }
-                        self.playlist_quality_requested.emit(quality_query)
-                        if not quality_query["event"].wait(600):
-                            self.status_update_requested.emit("Playlist quality selection timed out.")
-                            continue
-                        selections = quality_query["selections"]
-                        if not selections:
-                            self.status_update_requested.emit("Playlist download cancelled.")
-                            continue
-
-                        folder_name = _sanitize_filename(str(playlist_title))
-                        if folder_name == "download":
-                            folder_name = "Playlist"
-                        base_dir = get_auto_save_dir("playlist.mp4", self.mgr.db)
-                        estimate = sum(max(0, int(selection.get("size") or 0))
-                                       for selection in selections)
-                        space = self._request_space_decision(
-                            f"{folder_name} · {len(selections)} videos", estimate, base_dir
-                        )
-                        if space["action"] == "cancel":
-                            self.status_update_requested.emit("Playlist was not added.")
-                            continue
-                        playlist_dir = os.path.join(space["save_dir"], folder_name)
-                        try:
-                            os.makedirs(playlist_dir, exist_ok=True)
-                        except OSError as exc:
-                            logger.error("Could not create playlist folder %s: %s",
-                                         playlist_dir, exc)
-                            self.status_update_requested.emit(
-                                f"Could not create playlist folder '{folder_name}'."
-                            )
-                            continue
-
-                        max_index = max(selection["item"]["index"] for selection in selections)
-                        number_width = max(2, len(str(max_index)))
-                        added_count = 0
-                        for selection in selections:
-                            item = selection["item"]
-                            video_result = item["result"]
-                            prefix = f"{item['index']:0{number_width}d} - "
-                            metadata = getattr(item["video"], "metadata", {}) or {}
-                            base_filename = os.path.basename(
-                                video_result.filename or metadata.get("title") or "Video.mp4"
-                            )
-                            filename = prefix + base_filename
-                            output_template = f"{prefix}%(title)s.%(ext)s"
-                            task_id = self._queue_task(
-                                video_result.original_url,
-                                filename=filename,
-                                total_size=selection.get("size") or video_result.size,
-                                engine="yt-dlp",
-                                ytdlp_quality=selection["quality"],
-                                ytdlp_format_selector=selection["choice"]["selector"],
-                                save_dir=playlist_dir,
-                                original_url=video_result.original_url,
-                                ytdlp_output_template=output_template,
-                                extra_headers=extra_headers,
-                                deferred=space["action"] == "later",
-                                allow_insufficient_space=space["allow_insufficient"],
-                            )
-                            if start_immediately and space["action"] == "download":
-                                self.mgr.start_task(task_id)
-                            added_count += 1
-                        self.status_update_requested.emit(
-                            f"Added {added_count} of {len(selections)} videos from '{folder_name}'"
-                            + (" to Later" if space["action"] == "later" else " to Contracts")
-                        )
-                    else:
-                        fn = result.filename or result.direct_url or url_str
-                        save = get_auto_save_dir(fn, self.mgr.db)
-                        task_url = _pick_task_url(result)
-                        space = self._request_space_decision(fn, result.size, save)
-                        if space["action"] == "cancel":
-                            self.status_update_requested.emit("Download was not added.")
-                            continue
-                        # P0-D: keep the original resource identity for re-resolution
-                        self._queue_task(
-                            task_url, filename=result.filename,
-                            total_size=result.size, engine=result.engine,
-                            ytdlp_quality=quality, save_dir=space["save_dir"],
-                            original_url=url_str,
-                            extra_headers=req_headers,
-                            expected_checksum=checksum or None,
-                            checksum_algo=checksum_algo,
-                            deferred=space["action"] == "later",
-                            allow_insufficient_space=space["allow_insufficient"],
-                        )
+                    fn = result.filename or result.direct_url or url_str
+                    save = get_auto_save_dir(fn, self.mgr.db)
+                    space = self._request_space_decision(fn, result.size, save)
+                    if space["action"] == "cancel":
+                        self.status_update_requested.emit("Download was not added.")
+                        continue
+                    self._queue_task(
+                        pick_task_url(result), filename=result.filename,
+                        total_size=result.size, engine=result.engine,
+                        ytdlp_quality=quality, save_dir=space["save_dir"],
+                        original_url=url_str,
+                        extra_headers=req_headers,
+                        expected_checksum=checksum or None,
+                        checksum_algo=checksum_algo,
+                        deferred=space["action"] == "later",
+                        allow_insufficient_space=space["allow_insufficient"],
+                    )
                 except Exception as e:
                     logger.error("Resolve failed for %s: %s",
                                  redact_url(url_str), redact_text_urls(str(e)))
@@ -2943,6 +2765,7 @@ class MainWindow(FluentWorkbenchWindow):
                         )
                     else:
                         self._queue_task(url_str)
+
         threading.Thread(target=worker, daemon=True).start()
 
     def _browser_download(self, urls: list):
