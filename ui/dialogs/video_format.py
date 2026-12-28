@@ -32,7 +32,7 @@ class VideoFormatDialog(QDialog):
 
     def __init__(self, result, default_quality="ask", save_dir="", parent=None):
         super().__init__(parent)
-        from video_formats import build_video_format_choices, find_ffmpeg, preferred_choice_index
+        from engine.video_formats import build_video_format_choices, find_ffmpeg, preferred_choice_index
 
         self.resolved_result = result
         self.save_dir = save_dir
@@ -78,7 +78,7 @@ class VideoFormatDialog(QDialog):
         self.duration_label = QLabel(f"{_tr('Duration')}: {duration}")
         self.duration_label.setObjectName("VideoMetadata")
         info_layout.addWidget(self.duration_label)
-        from integrity import redact_url
+        from engine.integrity import redact_url
         self.source_label = QLabel(redact_url(result.original_url))
         self.source_label.setObjectName("VideoSource")
         self.source_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -138,7 +138,7 @@ class VideoFormatDialog(QDialog):
         self.embed_metadata_cb = QCheckBox(_tr("Embed thumbnail & metadata tags (requires FFmpeg)"))
         form.addWidget(self.embed_metadata_cb, 6, 1)
 
-        from video_formats import format_timecode
+        from engine.video_formats import format_timecode
         self._video_duration = None
         try:
             raw_dur = float(metadata.get("duration") or 0)
@@ -285,7 +285,7 @@ class VideoFormatDialog(QDialog):
             return
         if not enabled:
             if self._video_duration:
-                from video_formats import format_timecode
+                from engine.video_formats import format_timecode
                 self.trim_status_label.setText(
                     f"{_tr('Full video')}: {format_timecode(self._video_duration)}"
                 )
@@ -293,7 +293,7 @@ class VideoFormatDialog(QDialog):
                 self.trim_status_label.setText("")
             self.trim_status_label.setStyleSheet("")
             return
-        from video_formats import validate_clip_range, format_timecode
+        from engine.video_formats import validate_clip_range, format_timecode
         start, end, err = validate_clip_range(
             self.clip_start_edit.text(),
             self.clip_end_edit.text(),
@@ -326,7 +326,7 @@ class VideoFormatDialog(QDialog):
 
     def _accept_selection(self):
         from PySide6.QtWidgets import QMessageBox
-        from downloader import _sanitize_filename
+        from engine.downloader import _sanitize_filename
 
         choice = self.format_combo.currentData()
         folder = os.path.abspath(os.path.expanduser(self.folder_edit.text().strip()))
@@ -356,7 +356,7 @@ class VideoFormatDialog(QDialog):
         clip_end = None
         exact_cut = True
         if self.trim_enabled_cb.isChecked():
-            from video_formats import validate_clip_range, format_timecode_filename
+            from engine.video_formats import validate_clip_range, format_timecode_filename
             clip_start, clip_end, trim_err = validate_clip_range(
                 self.clip_start_edit.text(),
                 self.clip_end_edit.text(),

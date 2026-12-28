@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QPixmap
 from pyside6_fluent_ui.style import set_fluent_property
-from app_brand import APP_NAME, APP_VERSION, PRIMARY_TAGLINE, SECONDARY_TAGLINE
+from ui.app_brand import APP_NAME, APP_VERSION, PRIMARY_TAGLINE, SECONDARY_TAGLINE
 from ui.utils import resource_path
 
 class HelpCenterDialog(QDialog):

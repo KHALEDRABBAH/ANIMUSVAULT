@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 from pyside6_fluent_ui.style import set_fluent_property
 from ui._shared import _tr
-from utils import fmt_size
+from engine.utils import fmt_size
 
 
 class DiscoveryDialog(QDialog):

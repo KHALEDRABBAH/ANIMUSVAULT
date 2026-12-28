@@ -198,7 +198,7 @@ def extract_manifest_from_html(html: str) -> Optional[str]:
 def _unique_sharepoint_filename(url: str, raw_name: str = "") -> str:
     """Build a collision-free Windows-safe filename for a SharePoint video link."""
     import hashlib
-    from utils import sanitize_filename
+    from engine.utils import sanitize_filename
     name = str(raw_name or "").strip()
     for suffix in (" - SharePoint", " - OneDrive", " - Microsoft Stream"):
         if name.endswith(suffix):
@@ -305,7 +305,7 @@ def inspect_sharepoint_file(sharepoint_file, headers) -> int:
 
     import requests
     from requests.cookies import create_cookie
-    from downloader import _validate_url
+    from engine.downloader import _validate_url
 
     endpoint = sharepoint_file.download_url
     if not _validate_url(endpoint):

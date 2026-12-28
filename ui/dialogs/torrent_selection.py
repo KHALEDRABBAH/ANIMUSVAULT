@@ -5,7 +5,7 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 from pyside6_fluent_ui.style import set_fluent_property
-from utils import fmt_size
+from engine.utils import fmt_size
 
 
 class TorrentSelectionDialog(QDialog):

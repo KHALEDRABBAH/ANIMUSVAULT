@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from downloader import DownloadManager, TaskState
+from engine.downloader import DownloadManager, TaskState
 
 
 def _wait_for_terminal(manager: DownloadManager, task_ids: list[str], timeout: float = 10.0) -> None:

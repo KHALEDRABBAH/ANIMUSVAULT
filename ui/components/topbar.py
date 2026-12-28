@@ -3,8 +3,8 @@ from PySide6.QtCore import Qt, QSize, Signal
 from PySide6.QtGui import QIcon
 from ui.theme import ThemeTokens
 from ui.utils import resource_path
-from translations import LiveTranslator
-from downloader import DatabaseManager
+from ui.translations import LiveTranslator
+from engine.downloader import DatabaseManager
 
 _tr = LiveTranslator(lambda: DatabaseManager().get_setting('language', 'English'))
 
@@ -27,7 +27,7 @@ class TopBar(QFrame):
         
         # Primary Action
         self.btn_new = QPushButton("  " + _tr("New Extraction"))
-        self.btn_new.setIcon(QIcon(resource_path("icons/plus.svg")))
+        self.btn_new.setIcon(QIcon(resource_path("assets/icons/plus.svg")))
         self.btn_new.setIconSize(QSize(18, 18))
         self.btn_new.setFont(ThemeTokens.section_font())
         self.btn_new.setCursor(Qt.PointingHandCursor)

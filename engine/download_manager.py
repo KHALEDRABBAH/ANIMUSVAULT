@@ -9,10 +9,10 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from database import DatabaseManager
-from integrity import normalize_algo, normalize_checksum, redact_url
-from signals import DownloadSignals, ManagerSignals
-from transfer_core import BandwidthLimiter, TaskState
+from engine.database import DatabaseManager
+from engine.integrity import normalize_algo, normalize_checksum, redact_url
+from engine.signals import DownloadSignals, ManagerSignals
+from engine.transfer_core import BandwidthLimiter, TaskState
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,7 @@ STREAM_TIMEOUT = (10, 30)
 
 
 def _get_download_task_cls():
-    from downloader import DownloadTask
+    from engine.downloader import DownloadTask
     return DownloadTask
 
 
@@ -150,7 +150,7 @@ class DownloadManager:
     @staticmethod
     def _restored_task_headers(task_data: dict, metadata: dict) -> Optional[dict]:
         """Rehydrate only an encrypted, user-authorized SharePoint session."""
-        from sharepoint import _is_sharepoint_host
+        from engine.sharepoint import _is_sharepoint_host
         host = str(metadata.get("cookie_scope_host") or "").lower().strip(".")
         if not _is_sharepoint_host(host):
             return None
@@ -348,7 +348,7 @@ class DownloadManager:
             task.speed_limit = max(0, limit_bps)
             if task.engine == "aria2" and task._aria2_gid:
                 try:
-                    from aria2_engine import Aria2Engine
+                    from engine.aria2_engine import Aria2Engine
                     instance = Aria2Engine._instance
                     if instance is not None and instance._initialized:
                         options = {"max-download-limit": str(task.speed_limit)}
@@ -385,7 +385,7 @@ class DownloadManager:
         self._bandwidth_limiter.set_limit(request_budget)
         self._aria2_speed_budget_bps = aria2_budget
         try:
-            from aria2_engine import Aria2Engine
+            from engine.aria2_engine import Aria2Engine
             instance = Aria2Engine._instance
             if instance is not None and instance._initialized:
                 with self._aria2_apply_lock:

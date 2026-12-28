@@ -3,7 +3,7 @@ import sys
 import unittest
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from downloader import DownloadManager, TaskState
+from engine.downloader import DownloadManager, TaskState
 
 class TestDownloadEngine(unittest.TestCase):
     def setUp(self):

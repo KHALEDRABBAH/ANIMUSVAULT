@@ -8,10 +8,10 @@ from __future__ import annotations
 import os
 import sqlite3
 
-from archive_extractor import extract_archive, has_incomplete_sibling_parts
+from engine.archive_extractor import extract_archive, has_incomplete_sibling_parts
 from conftest import make_task
-from database import migrate_legacy_db
-from downloader import SegmentSpec
+from engine.database import migrate_legacy_db
+from engine.downloader import SegmentSpec
 
 
 def test_dynamic_segment_specs_persist_and_reload(tmp_path):

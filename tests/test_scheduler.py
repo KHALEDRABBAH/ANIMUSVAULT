@@ -2,8 +2,8 @@
 from datetime import time as datetime_time
 
 from conftest import wait_until  # noqa: F401
-from downloader import DownloadManager
-from scheduler import Scheduler, _time_in_window
+from engine.downloader import DownloadManager
+from engine.scheduler import Scheduler, _time_in_window
 
 
 def _make_manager(tmp_path):

@@ -17,7 +17,7 @@ from typing import Optional, Dict
 from urllib.parse import urlparse, unquote
 
 from PySide6.QtCore import QObject, Signal
-from integrity import redact_url, redact_text_urls
+from engine.integrity import redact_url, redact_text_urls
 import sys
 
 # Fix for PyInstaller: Tell Playwright to look for browsers in the local app data

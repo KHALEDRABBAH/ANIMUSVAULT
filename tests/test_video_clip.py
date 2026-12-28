@@ -8,10 +8,10 @@ from types import ModuleType
 import pytest
 from PySide6.QtWidgets import QDialog
 
-from downloader import DownloadManager, TaskState
-from link_resolver import ResolvedLink
-from ui_components import VideoFormatDialog
-from video_formats import (
+from engine.downloader import DownloadManager, TaskState
+from engine.link_resolver import ResolvedLink
+from ui.ui_components import VideoFormatDialog
+from engine.video_formats import (
     format_timecode,
     format_timecode_filename,
     parse_timecode,
@@ -48,7 +48,7 @@ def test_validate_clip_range():
 def test_ytdlp_receives_download_ranges_and_exact_cut(tmp_path, monkeypatch):
     ffmpeg_path = tmp_path / "ffmpeg.exe"
     ffmpeg_path.write_bytes(b"ffmpeg")
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
     captured: dict = {}
 
     class FakeYoutubeDL:
@@ -101,7 +101,7 @@ def test_ytdlp_receives_download_ranges_and_exact_cut(tmp_path, monkeypatch):
 
 
 def test_clip_range_requires_ffmpeg(tmp_path, monkeypatch):
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: None)
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: None)
 
     class UnexpectedYoutubeDL:
         def __init__(self, _opts):
@@ -127,7 +127,7 @@ def test_clip_range_requires_ffmpeg(tmp_path, monkeypatch):
 
 
 def test_video_format_dialog_trim_selection(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(tmp_path / "ffmpeg.exe"))
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: str(tmp_path / "ffmpeg.exe"))
     result = ResolvedLink(
         original_url="https://video.example/watch/trim",
         direct_url="https://video.example/watch/trim",

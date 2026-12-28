@@ -16,7 +16,7 @@ NEW_KEYS = [
 
 
 def test_all_languages_have_new_keys():
-    from translations import TRANSLATIONS
+    from ui.translations import TRANSLATIONS
     for lang in LANGS:
         assert lang in TRANSLATIONS, f"{lang} missing"
         for key in NEW_KEYS:
@@ -25,7 +25,7 @@ def test_all_languages_have_new_keys():
 
 
 def test_arabic_translations_are_arabic():
-    from translations import TRANSLATIONS
+    from ui.translations import TRANSLATIONS
     ar = TRANSLATIONS["Arabic"]
     # Arabic strings contain Arabic-script characters (not passthrough English)
     for key in ("Page Content", "Download Selected", "Sign-In Required"):
@@ -35,7 +35,7 @@ def test_arabic_translations_are_arabic():
 
 
 def test_translator_fallback_english():
-    from translations import get_translator
+    from ui.translations import get_translator
     tr = get_translator("Nonexistent")
     assert tr("Select All") == "Select All"  # falls back to English
 
@@ -49,7 +49,7 @@ def test_rtl_layout_direction(qapp):
 
 
 def test_discovery_dialog_labels_localize(qapp):
-    from ui_components import DiscoveryDialog
+    from ui.ui_components import DiscoveryDialog
     from discovery.models import (DiscoveredResource, DiscoveryResult,
                                   ResourceKind, Confidence)
     result = DiscoveryResult(page_url="https://x.com/", page_title="T")

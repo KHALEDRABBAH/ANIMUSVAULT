@@ -1,5 +1,5 @@
 import os
-os.makedirs('icons', exist_ok=True)
+os.makedirs('assets/icons', exist_ok=True)
 
 icons = {
     'home.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>',
@@ -19,7 +19,7 @@ icons = {
 }
 
 for name, svg in icons.items():
-    with open(f"icons/{name}", 'w', encoding='utf-8') as f:
+    with open(f"assets/icons/{name}", 'w', encoding='utf-8') as f:
         f.write(svg)
 
 print('Icons generated!')

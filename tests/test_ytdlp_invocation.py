@@ -6,13 +6,13 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-from downloader import DownloadManager, TaskState
+from engine.downloader import DownloadManager, TaskState
 
 
 def test_selected_source_format_and_ffmpeg_path_reach_ytdlp(tmp_path, monkeypatch):
     ffmpeg_path = tmp_path / "ffmpeg.exe"
     ffmpeg_path.write_bytes(b"test binary placeholder")
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
     captured: dict = {}
 
     class FakeYoutubeDL:
@@ -59,7 +59,7 @@ def test_selected_source_format_and_ffmpeg_path_reach_ytdlp(tmp_path, monkeypatc
 
 
 def test_missing_ffmpeg_fails_selected_merge_with_actionable_message(tmp_path, monkeypatch):
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: None)
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: None)
 
     class UnexpectedYoutubeDL:
         def __init__(self, _options):

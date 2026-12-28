@@ -7,9 +7,9 @@ import csv, logging, os, re, shutil, subprocess, sys, threading, time
 from typing import Optional
 from PySide6.QtCore import Qt, QTimer, Slot, QSize, Signal
 from PySide6.QtGui import QIcon, QPixmap
-from translations import LiveTranslator
-from downloader import DatabaseManager
-from app_brand import APP_NAME, PRIMARY_TAGLINE, SECONDARY_TAGLINE
+from ui.translations import LiveTranslator
+from engine.downloader import DatabaseManager
+from ui.app_brand import APP_NAME, PRIMARY_TAGLINE, SECONDARY_TAGLINE
 # H10: Live translator that reads current language from DB on each call
 _tr = LiveTranslator(lambda: DatabaseManager().get_setting('language', 'English'))
 
@@ -18,20 +18,20 @@ from PySide6.QtWidgets import (
     QLabel, QDialog, QPushButton, QFileDialog, QMenu, QAbstractItemView,
     QApplication, QComboBox, QStackedWidget, QFrame, QLineEdit, QMessageBox
 )
-from downloader import DownloadManager, TaskState
-from extension_bridge import ExtensionBridge
-from card_ui import DownloadCard
-from help_center_ui import HelpCenterDialog
-from diagnostics_ui import DiagnosticsDialog
+from engine.downloader import DownloadManager, TaskState
+from bridge.extension_bridge import ExtensionBridge
+from ui.card_ui import DownloadCard
+from ui.help_center_ui import HelpCenterDialog
+from ui.diagnostics_ui import DiagnosticsDialog
 from pyside6_fluent_ui.workbench import FluentWorkbenchWindow
 from pyside6_fluent_ui.title_bar import TitleBarMode
 from pyside6_fluent_ui.style import set_fluent_property
-from ui_components import (InterceptDialog, AddUrlsDialog, DuplicateDialog,
+from ui.ui_components import (InterceptDialog, AddUrlsDialog, DuplicateDialog,
                            SettingsDialog, DashboardCard, DiscoveryDialog,
                            PlaylistSelectionDialog, PlaylistQualityDialog,
                            DiskSpaceDialog, VideoFormatDialog)
 
-from app_helpers import (
+from ui.app_helpers import (
     _clipboard_fingerprint,
     _url_basename,
     enable_dark_titlebar,
@@ -43,8 +43,8 @@ from app_helpers import (
 logger = logging.getLogger(__name__)
 
 
-from utils import fmt_size, fmt_speed
-from integrity import redact_url, redact_text_urls
+from engine.utils import fmt_size, fmt_speed
+from engine.integrity import redact_url, redact_text_urls
 
 class MainWindow(FluentWorkbenchWindow):
     duplicate_query_requested = Signal(object)  # P0-F: marshals duplicate queries to the GUI thread
@@ -174,7 +174,7 @@ class MainWindow(FluentWorkbenchWindow):
 
     def _show_auth_dialog(self, query):
         """Runs in the GUI thread via queued signal connection."""
-        from ui_components import AuthPromptDialog
+        from ui.ui_components import AuthPromptDialog
         dlg = AuthPromptDialog(
             query["domain"], query["has_session"], self,
             browser_only=query.get("browser_only", False),
@@ -342,7 +342,7 @@ class MainWindow(FluentWorkbenchWindow):
 
         def make_side_btn(key, icon_file, text):
             button = QPushButton(f"  {text}")
-            button.setIcon(QIcon(resource_path(f"icons/{icon_file}")))
+            button.setIcon(QIcon(resource_path(f"assets/icons/{icon_file}")))
             button.setIconSize(QSize(18, 18))
             button.setObjectName("NavButton")
             button.setCursor(Qt.PointingHandCursor)
@@ -376,7 +376,7 @@ class MainWindow(FluentWorkbenchWindow):
             ("others", "other.svg", "Others"),
         ]:
             button = QPushButton(f"  {text}")
-            button.setIcon(QIcon(resource_path(f"icons/{icon}")))
+            button.setIcon(QIcon(resource_path(f"assets/icons/{icon}")))
             button.setIconSize(QSize(17, 17))
             button.setObjectName("CategoryButton")
             button.setCursor(Qt.PointingHandCursor)
@@ -387,13 +387,13 @@ class MainWindow(FluentWorkbenchWindow):
 
         side_lay.addSpacing(7)
         btn_help = QPushButton("  Help and Intel")
-        btn_help.setIcon(QIcon(resource_path("icons/info.svg")))
+        btn_help.setIcon(QIcon(resource_path("assets/icons/info.svg")))
         btn_help.setIconSize(QSize(17, 17))
         btn_help.setObjectName("NavButton")
         btn_help.clicked.connect(lambda *_: self._open_help())
         side_lay.addWidget(btn_help)
         btn_diag = QPushButton("  Diagnostics")
-        btn_diag.setIcon(QIcon(resource_path("icons/settings.svg")))
+        btn_diag.setIcon(QIcon(resource_path("assets/icons/settings.svg")))
         btn_diag.setIconSize(QSize(17, 17))
         btn_diag.setObjectName("NavButton")
         btn_diag.clicked.connect(lambda *_: self._open_diagnostics())
@@ -449,7 +449,7 @@ class MainWindow(FluentWorkbenchWindow):
         header_top.addWidget(btn_settings, 0, Qt.AlignVCenter)
         hero_add = QPushButton("Batch Add")
         hero_add.setObjectName("NewExtractionButton")
-        hero_add.setIcon(QIcon(resource_path("icons/plus.svg")))
+        hero_add.setIcon(QIcon(resource_path("assets/icons/plus.svg")))
         hero_add.setIconSize(QSize(15, 15))
         hero_add.setToolTip("Open multi-URL extraction dialog")
         hero_add.setCursor(Qt.PointingHandCursor)
@@ -634,7 +634,7 @@ class MainWindow(FluentWorkbenchWindow):
         txt_lbl.setAlignment(Qt.AlignCenter)
         empty_add = QPushButton("Add your first target")
         empty_add.setObjectName("NewExtractionButton")
-        empty_add.setIcon(QIcon(resource_path("icons/plus.svg")))
+        empty_add.setIcon(QIcon(resource_path("assets/icons/plus.svg")))
         empty_add.setIconSize(QSize(16, 16))
         empty_add.setCursor(Qt.PointingHandCursor)
         empty_add.clicked.connect(lambda *_: self._on_add())
@@ -661,19 +661,19 @@ class MainWindow(FluentWorkbenchWindow):
         from pyside6_fluent_ui.status_bar import StatusAlignment
         ready_entry = self.status_bar.add_entry(
             "status", "VAULT READY", alignment=StatusAlignment.LEFT, priority=100,
-            icon=QIcon(resource_path("icons/status-ready.svg")), severity="success",
+            icon=QIcon(resource_path("assets/icons/status-ready.svg")), severity="success",
         )
         ready_entry.setObjectName("StatusReady")
         activity_entry = self.status_bar.add_entry(
             "activity", "0 ACTIVE  ·  0 QUEUED",
             alignment=StatusAlignment.RIGHT, priority=2,
-            icon=QIcon(resource_path("icons/activity.svg")),
+            icon=QIcon(resource_path("assets/icons/activity.svg")),
         )
         activity_entry.setObjectName("StatusActivity")
         speed_entry = self.status_bar.add_entry(
             "transfer_speed", "0 B/s",
             alignment=StatusAlignment.RIGHT, priority=10,
-            icon=QIcon(resource_path("icons/speed.svg")),
+            icon=QIcon(resource_path("assets/icons/speed.svg")),
         )
         speed_entry.setObjectName("StatusTransferSpeed")
 
@@ -694,7 +694,7 @@ class MainWindow(FluentWorkbenchWindow):
             self._resolve_and_add(entries, "best", extra_headers=headers, start_immediately=True)
             return
 
-        from sharepoint import parse_stream_url
+        from engine.sharepoint import parse_stream_url
         if len(entries) == 1 and parse_stream_url(url) is not None:
             self._resolve_and_add(
                 entries, "best", extra_headers=headers, start_immediately=True
@@ -741,7 +741,7 @@ class MainWindow(FluentWorkbenchWindow):
         # download URL. Treating that HTML page as a file makes the generic
         # downloader launch BrowserExtractor and eventually fail after 90s.
         # Resolve it through the authenticated SharePoint file endpoint instead.
-        from sharepoint import parse_stream_url
+        from engine.sharepoint import parse_stream_url
         if parse_stream_url(url) is not None:
             self._resolve_and_add(
                 [url], "best", extra_headers=headers, start_immediately=True
@@ -786,7 +786,7 @@ class MainWindow(FluentWorkbenchWindow):
     @Slot(str, dict, dict)
     def _on_extension_sharepoint_manifest(self, manifest_url: str, headers: dict, metadata: dict):
         """Queue a view-only SharePoint / Stream DASH videomanifest via yt-dlp + FFmpeg."""
-        from downloader import _sanitize_filename, _validate_url
+        from engine.downloader import _sanitize_filename, _validate_url
         if not _validate_url(manifest_url):
             self.status_bar.update_entry("status", text="Blocked invalid SharePoint stream URL.")
             return
@@ -828,7 +828,7 @@ class MainWindow(FluentWorkbenchWindow):
         cookie = next((value for key, value in headers.items()
                        if isinstance(key, str) and key.lower() == "cookie"
                        and isinstance(value, str)), "")
-        from sharepoint import _is_sharepoint_host
+        from engine.sharepoint import _is_sharepoint_host
         if not _is_sharepoint_host(host) or not cookie or len(cookie) > 16_384:
             return
 
@@ -1191,7 +1191,7 @@ class MainWindow(FluentWorkbenchWindow):
             card_info["card"].update_ui(t)
             # H6: warn for dangerous files even when the server did not report
             # a total size before the download started.
-            from downloader import DANGEROUS_EXTENSIONS
+            from engine.downloader import DANGEROUS_EXTENSIONS
             _, ext = os.path.splitext(t.filename)
             if ext.lower() in DANGEROUS_EXTENSIONS:
                 QMessageBox.warning(
@@ -1210,12 +1210,12 @@ class MainWindow(FluentWorkbenchWindow):
             if completed_path and os.path.isfile(completed_path):
                 if self.mgr.db.get_setting("defender_scan_enabled", False):
                     def _scan_bg(path=completed_path, name=t.filename):
-                        from post_actions import scan_file_with_defender
+                        from engine.post_actions import scan_file_with_defender
                         ok, msg = scan_file_with_defender(path)
                         self.status_update_requested.emit(f"Defender ({name}): {msg}")
                     threading.Thread(target=_scan_bg, daemon=True).start()
                 if self.mgr.db.get_setting("auto_extract_enabled", False):
-                    from archive_extractor import is_supported_archive, extract_archive
+                    from engine.archive_extractor import is_supported_archive, extract_archive
                     if is_supported_archive(completed_path):
                         del_after = bool(self.mgr.db.get_setting("auto_extract_delete", False))
                         from authentication.credentials import load_archive_passwords, save_archive_passwords
@@ -1503,7 +1503,7 @@ class MainWindow(FluentWorkbenchWindow):
 
     def _retry_tasks(self, tids):
         """Retry failed/stopped tasks  resumes from incomplete segments."""
-        from sharepoint import parse_stream_url
+        from engine.sharepoint import parse_stream_url
         for tid in tids:
             t = self.mgr.tasks.get(tid)
             if t and t.state in (TaskState.ERROR, TaskState.STOPPED, TaskState.PAUSED,
@@ -1916,7 +1916,7 @@ class MainWindow(FluentWorkbenchWindow):
                     QMessageBox.No,
                 )
                 if reply == QMessageBox.Yes:
-                    from post_actions import execute_power_action
+                    from engine.post_actions import execute_power_action
                     _ok, message = execute_power_action(post_action, delay_seconds=60)
                     self.status_bar.update_entry("status", text=message)
 
@@ -2238,10 +2238,10 @@ class MainWindow(FluentWorkbenchWindow):
 
     def _run_page_discovery(self, page_url, page_headers=None):
         """Analyze a webpage and let the user pick resources, with yt-dlp/browser fallbacks."""
-        from app_helpers import parse_cookie_dict
+        from ui.app_helpers import parse_cookie_dict
         from discovery.engine import DiscoveryEngine
-        from downloader import _validate_url
-        from link_resolver import LinkResolver
+        from engine.downloader import _validate_url
+        from engine.link_resolver import LinkResolver
 
         self.status_update_requested.emit(f"Analyzing page: {redact_url(page_url)}…")
         init_cookies = parse_cookie_dict(page_headers)
@@ -2311,8 +2311,8 @@ class MainWindow(FluentWorkbenchWindow):
         """Fallback for view-only SharePoint recordings via g_fileInfo DASH manifest."""
         from urllib.parse import urljoin
         import requests as _req
-        from downloader import _validate_url as _sp_validate
-        from sharepoint import extract_manifest_from_html, extract_manifest_via_browser
+        from engine.downloader import _validate_url as _sp_validate
+        from engine.sharepoint import extract_manifest_from_html, extract_manifest_via_browser
 
         cookie_hdr = next((v for k, v in (hdrs or {}).items() if k.lower() == "cookie"), "")
         ua = next((v for k, v in (hdrs or {}).items() if k.lower() == "user-agent"), "")
@@ -2377,7 +2377,7 @@ class MainWindow(FluentWorkbenchWindow):
 
     def _handle_sharepoint_url(self, url_str, extra_headers=None) -> bool:
         """Handle SharePoint Stream and /:v:/ sharing URLs. Returns True if handled."""
-        from sharepoint import (
+        from engine.sharepoint import (
             extract_manifest_and_name_via_browser,
             inspect_sharepoint_file,
             is_sharepoint_video_url,
@@ -2576,8 +2576,8 @@ class MainWindow(FluentWorkbenchWindow):
 
     def _handle_playlist_result(self, result, resolver, extra_headers, start_immediately: bool):
         """Select videos and formats for a playlist and queue each chosen item."""
-        from app_helpers import pick_task_url, playlist_index
-        from downloader import _sanitize_filename
+        from ui.app_helpers import pick_task_url, playlist_index
+        from engine.downloader import _sanitize_filename
 
         if not result.playlist_items:
             self.status_update_requested.emit("No videos were found in this playlist.")
@@ -2690,9 +2690,9 @@ class MainWindow(FluentWorkbenchWindow):
         start_immediately: bool = False,
     ):
         def worker():
-            from app_helpers import pick_task_url
+            from ui.app_helpers import pick_task_url
             from discovery.input import InputKind, detect_input_kind
-            from link_resolver import LinkResolver
+            from engine.link_resolver import LinkResolver
 
             resolver = LinkResolver(headers=extra_headers)
             for url in urls:

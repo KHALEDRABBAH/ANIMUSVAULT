@@ -2,13 +2,13 @@ from types import SimpleNamespace
 
 import requests
 
-from downloader import TaskState
+from engine.downloader import TaskState
 
 
 def test_retry_after_is_honored_for_temporary_server_errors(tmp_path, monkeypatch):
     from conftest import make_task
 
-    monkeypatch.setattr("downloader.BACKOFF_BASE", 0)
+    monkeypatch.setattr("engine.downloader.BACKOFF_BASE", 0)
     task = make_task(tmp_path, "https://example.invalid/file.bin", num_segments=1,
                      max_retries=1)
     task._probe_server = lambda: True

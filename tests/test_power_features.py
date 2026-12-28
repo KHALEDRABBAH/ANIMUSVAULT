@@ -17,8 +17,8 @@ from types import ModuleType
 
 import pytest
 
-import downloader as downloader_mod
-from archive_extractor import (
+import engine.downloader as downloader_mod
+from engine.archive_extractor import (
     extract_archive,
     find_first_part,
     has_incomplete_sibling_parts,
@@ -26,15 +26,15 @@ from archive_extractor import (
     is_supported_archive,
 )
 from conftest import make_task, wait_until
-from downloader import DownloadManager, TaskState
-from native_messaging import (
+from engine.downloader import DownloadManager, TaskState
+from bridge.native_messaging import (
     NATIVE_HOST_NAME,
     build_native_host_manifest,
     decode_native_message,
     encode_native_message,
 )
-from post_actions import build_defender_scan_command, build_power_action_command
-from updater import build_ytdlp_upgrade_command, check_ytdlp_update, is_newer_version
+from engine.post_actions import build_defender_scan_command, build_power_action_command
+from engine.updater import build_ytdlp_upgrade_command, check_ytdlp_update, is_newer_version
 
 
 def test_archive_extracts_zip_and_optionally_deletes(tmp_path):
@@ -120,7 +120,7 @@ def test_native_messaging_framing_and_manifest(tmp_path):
 def test_ytdlp_audio_convert_subtitles_and_metadata(tmp_path, monkeypatch):
     ffmpeg_path = tmp_path / "ffmpeg.exe"
     ffmpeg_path.write_bytes(b"ffmpeg")
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
     captured = {}
 
     class FakeYoutubeDL:

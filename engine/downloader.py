@@ -5,7 +5,7 @@ yt-dlp wrapper for media, and DownloadManager with parallel/sequential queue.
 
 from __future__ import annotations
 
-from signals import DownloadSignals, ManagerSignals
+from engine.signals import DownloadSignals, ManagerSignals
 import ipaddress
 import json
 import logging
@@ -22,8 +22,8 @@ from typing import Optional, Dict, List, Callable, Tuple
 from urllib.parse import urlsplit, urlparse, unquote
 
 import requests
-from database import DatabaseManager
-from integrity import (
+from engine.database import DatabaseManager
+from engine.integrity import (
     hash_file, normalize_checksum, normalize_algo, redact_url, redact_text_urls,
     url_has_signature_params, response_indicates_expiry,
 )
@@ -95,7 +95,7 @@ _WINDOWS_RESERVED = frozenset([
 ])
 
 
-from utils import sanitize_filename as _sanitize_filename  # canonical helper in utils.py
+from engine.utils import sanitize_filename as _sanitize_filename  # canonical helper in utils.py
 
 
 def _validate_url(url: str) -> bool:
@@ -136,7 +136,7 @@ def _validate_url(url: str) -> bool:
         return False
 
 
-from transfer_core import BandwidthLimiter, SegmentSpec, TaskState  # re-exported for compatibility
+from engine.transfer_core import BandwidthLimiter, SegmentSpec, TaskState  # re-exported for compatibility
 
 
 
@@ -196,7 +196,7 @@ class DownloadTask:
         self.allow_insufficient_space = bool(allow_insufficient_space)
         self.space_query = space_query
         scope_host = str(cookie_scope_host or "").lower().strip(".")
-        from sharepoint import _is_sharepoint_host
+        from engine.sharepoint import _is_sharepoint_host
         self.cookie_scope_host = scope_host if _is_sharepoint_host(scope_host) else ""
         self.engine = engine
         self.signals = signals or DownloadSignals()
@@ -544,7 +544,7 @@ class DownloadTask:
             gid = self._aria2_gid
             self._aria2_gid = None
             try:
-                from aria2_engine import Aria2Engine
+                from engine.aria2_engine import Aria2Engine
                 engine = Aria2Engine._instance
                 if engine is not None and engine._initialized:
                     threading.Thread(
@@ -713,7 +713,7 @@ class DownloadTask:
         if self._stop_event.is_set():
             return False
         self.set_state(TaskState.EXTRACTING)
-        from browser_handler import BrowserExtractor
+        from engine.browser_handler import BrowserExtractor
         
         # Some hosts (like datanodes.to) require solving Cloudflare Turnstile captchas
         needs_visible = any(domain in self.url for domain in ["datanodes.to"])
@@ -1474,7 +1474,7 @@ class DownloadTask:
         try:
             if self._stop_event.is_set():
                 return
-            from aria2_engine import Aria2Engine
+            from engine.aria2_engine import Aria2Engine
             engine = Aria2Engine()
             if self._aria2_speed_limit_provider is not None:
                 engine.set_global_download_limit(self._aria2_speed_limit_provider())
@@ -1674,7 +1674,7 @@ class DownloadTask:
                 if filepath and os.path.exists(filepath):
                     self._ytdlp_final_path = filepath
 
-        from video_formats import find_ffmpeg
+        from engine.video_formats import find_ffmpeg
         ffmpeg_path = find_ffmpeg()
         has_ffmpeg = ffmpeg_path is not None
 
@@ -1774,7 +1774,7 @@ class DownloadTask:
 
         # View-only SharePoint/Stream DASH manifests download significantly faster
         # with concurrent fragments and no playlist expansion.
-        from sharepoint import is_videomanifest_url, clean_videomanifest_url
+        from engine.sharepoint import is_videomanifest_url, clean_videomanifest_url
         target_ytdlp_url = self.url
         if is_videomanifest_url(target_ytdlp_url):
             target_ytdlp_url = clean_videomanifest_url(target_ytdlp_url)
@@ -2109,7 +2109,7 @@ class DownloadTask:
                                    self.task_id, redact_text_urls(str(e)))
             elif self.original_url and self.original_url != self.url:
                 try:
-                    from link_resolver import LinkResolver
+                    from engine.link_resolver import LinkResolver
                     res = LinkResolver().resolve(self.original_url)
                     if res and res.direct_url:
                         new_url = res.direct_url
@@ -2171,4 +2171,4 @@ class DownloadTask:
         return None
 
 
-from download_manager import DownloadManager  # noqa: E402,F401  re-exported for compatibility
+from engine.download_manager import DownloadManager  # noqa: E402,F401  re-exported for compatibility

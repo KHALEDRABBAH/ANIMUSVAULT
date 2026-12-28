@@ -1,7 +1,7 @@
 import threading
 import time
 
-from downloader import BandwidthLimiter, DownloadManager, TaskState
+from engine.downloader import BandwidthLimiter, DownloadManager, TaskState
 
 
 def test_bandwidth_limiter_is_shared_and_honors_the_aggregate_rate():

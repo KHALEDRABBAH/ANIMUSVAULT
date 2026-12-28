@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QFrame, QGridLayout
 from PySide6.QtCore import Qt
 from ui.theme import ThemeTokens
-from utils import fmt_size, fmt_speed, fmt_eta
+from engine.utils import fmt_size, fmt_speed, fmt_eta
 
 class DetailsDrawer(QWidget):
     def __init__(self, parent=None):

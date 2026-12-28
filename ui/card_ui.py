@@ -4,8 +4,8 @@ from urllib.parse import urlsplit
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QColor, QIcon, QPainter
-from utils import fmt_size, fmt_speed, fmt_eta, friendly_state
-from integrity import redact_text_urls
+from engine.utils import fmt_size, fmt_speed, fmt_eta, friendly_state
+from engine.integrity import redact_text_urls
 
 
 def _source_label(url: str, engine: str = "") -> str:
@@ -218,7 +218,7 @@ class DownloadCard(QWidget):
         self.update_ui(t_obj)
 
     def _icon(self, name):
-        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", name)
+        icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons", name)
         return QIcon(icon_path)
 
     def set_file_icon(self, filename):

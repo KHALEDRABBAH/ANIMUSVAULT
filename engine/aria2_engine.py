@@ -16,12 +16,12 @@ logger = logging.getLogger(__name__)
 ARIA2_URL = "https://github.com/aria2/aria2/releases/download/release-1.36.0/aria2-1.36.0-win-64bit-build1.zip"
 import hashlib
 import secrets
-from app_brand import resolve_app_data_dir
+from ui.app_brand import resolve_app_data_dir
 
 
 def _resolve_bin_dir() -> str:
     """Use bundled bin/ when readable/writable, otherwise local AppData bin/."""
-    bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin")
+    bundled = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
     if os.path.isfile(os.path.join(bundled, "aria2c.exe")):
         return bundled
     try:

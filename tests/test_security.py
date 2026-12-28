@@ -3,8 +3,8 @@ the canonical downloader._validate_url (conftest disables the private-host
 block globally for mock servers, so these tests toggle it back ON)."""
 import socket
 
-import downloader as downloader_mod
-from downloader import _validate_url
+import engine.downloader as downloader_mod
+from engine.downloader import _validate_url
 
 
 def test_ssrf_blocks_private_ranges(monkeypatch):
@@ -81,7 +81,7 @@ def test_discovery_engine_rejects_disallowed_urls(monkeypatch):
 
 
 def test_malicious_filename_sanitized():
-    from downloader import _sanitize_filename
+    from engine.downloader import _sanitize_filename
     for bad, expect in [
         ("../../etc/passwd", "passwd"),
         ("..\\..\\windows\\system32\\x.dll", "x.dll"),

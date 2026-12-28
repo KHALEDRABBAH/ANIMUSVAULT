@@ -4,9 +4,9 @@ print('A')
 try:
     from PySide6.QtWidgets import QApplication
     app = QApplication(sys.argv)
-    from gui_fluent import MainWindow
-    from downloader import DownloadManager
-    from scheduler import Scheduler
+    from ui.gui_fluent import MainWindow
+    from engine.downloader import DownloadManager
+    from engine.scheduler import Scheduler
     from pyside6_fluent_ui.tokens import TokenRepository
     from pyside6_fluent_ui.theme import FluentThemeManager, ThemeMode
     from pathlib import Path

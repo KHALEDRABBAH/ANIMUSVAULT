@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 from pyside6_fluent_ui.style import set_fluent_property
 from ui._shared import _tr
-from utils import fmt_size
+from engine.utils import fmt_size
 
 
 class ProbeThread(QThread):
@@ -34,7 +34,7 @@ class ProbeThread(QThread):
         self.headers = headers
     def run(self):
         try:
-            from downloader import _validate_url
+            from engine.downloader import _validate_url
             from urllib.parse import urljoin
             cur_url = self.url
             r = None
@@ -239,7 +239,7 @@ class AddUrlsDialog(QDialog):
             return
 
         if len(entries) == 1 and entries[0].kind == InputKind.MEDIA_URL:
-            from sharepoint import is_sharepoint_video_url
+            from engine.sharepoint import is_sharepoint_video_url
             single_url = entries[0].url
             if is_sharepoint_video_url(single_url):
                 self._info.setText(
@@ -361,7 +361,7 @@ class AddUrlsDialog(QDialog):
             warnings.append("Checksum applies to a single URL only — it was ignored.")
             self.checksum = ""
         elif self.checksum:
-            from integrity import normalize_checksum
+            from engine.integrity import normalize_checksum
             try:
                 self.checksum = normalize_checksum(self.checksum, self.checksum_algo)
             except ValueError as exc:

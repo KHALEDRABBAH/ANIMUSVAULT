@@ -3,8 +3,8 @@ from PySide6.QtCore import Qt, QSize, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from ui.theme import ThemeTokens
 from ui.utils import resource_path
-from translations import LiveTranslator
-from downloader import DatabaseManager
+from ui.translations import LiveTranslator
+from engine.downloader import DatabaseManager
 
 _tr = LiveTranslator(lambda: DatabaseManager().get_setting('language', 'English'))
 
@@ -88,7 +88,7 @@ class Sidebar(QFrame):
             l.setSpacing(0)
             
             btn = QPushButton(f"  {text}")
-            btn.setIcon(QIcon(resource_path(f"icons/{icon}")))
+            btn.setIcon(QIcon(resource_path(f"assets/icons/{icon}")))
             btn.setIconSize(QSize(16, 16))
             
             font = ThemeTokens.body_font() if is_primary else ThemeTokens.caption_font()

@@ -62,7 +62,7 @@ def test_corrupt_session_store_starts_empty(tmp_path):
 
 
 def test_auth_prompt_dialog_choices(qapp):
-    from ui_components import AuthPromptDialog
+    from ui.ui_components import AuthPromptDialog
     dlg = AuthPromptDialog("example.com", has_saved_session=True)
     assert dlg.choice == AuthPromptDialog.CANCELLED
     # all three options exposed for a saved session

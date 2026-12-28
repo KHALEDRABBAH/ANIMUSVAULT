@@ -2,7 +2,7 @@
 import os
 
 from conftest import wait_until, make_task
-from downloader import TaskState
+from engine.downloader import TaskState
 
 
 def test_resume_206_single(tmp_path, make_server):

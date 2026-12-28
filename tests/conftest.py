@@ -43,8 +43,8 @@ collect_ignore = [
     "test_xfs.py",          # cloudscraper experiment (real site)
 ]
 
-import database as database_mod  # noqa: E402
-import downloader as downloader_mod  # noqa: E402
+import engine.database as database_mod# noqa: E402
+import engine.downloader as downloader_mod# noqa: E402
 
 
 # ----------------------------------------------------------------------
@@ -333,8 +333,8 @@ def wait_until(cond, timeout=20.0, interval=0.05) -> bool:
 
 def make_task(tmp_path, url, name="file.bin", num_segments=8, total_size=0, **kwargs):
     """Build a DownloadTask bound to an isolated DB without starting it."""
-    from downloader import DownloadTask
-    from signals import DownloadSignals
+    from engine.downloader import DownloadTask
+    from engine.signals import DownloadSignals
 
     return DownloadTask(
         task_id=kwargs.pop("task_id", "T001"),

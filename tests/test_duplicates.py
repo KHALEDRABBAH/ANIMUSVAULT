@@ -2,7 +2,7 @@
 import os
 
 from conftest import wait_until, make_task
-from downloader import TaskState, DownloadManager
+from engine.downloader import TaskState, DownloadManager
 
 
 def test_collision_auto_renames_by_default(tmp_path, make_server):
@@ -107,7 +107,7 @@ def test_custom_name_via_hook(tmp_path, make_server):
 
 def test_manager_checksum_roundtrip(tmp_path):
     """Manager set/clear checksum persists via task metadata."""
-    import database as database_mod
+    import engine.database as database_mod
     db = database_mod.DatabaseManager()
     db.insert_task({"id": "0001", "url": "http://x/y", "resolved_url": "http://x/y",
                     "filename": "y", "save_dir": str(tmp_path), "engine": "requests"})

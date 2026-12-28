@@ -23,7 +23,7 @@ from typing import Callable, List, Optional, Set
 from urllib.parse import urljoin, urlsplit, unquote
 
 from bs4 import BeautifulSoup
-from integrity import redact_text_urls
+from engine.integrity import redact_text_urls
 
 from discovery.models import (
     DiscoveredResource, DiscoveryResult, ResourceKind, Confidence,

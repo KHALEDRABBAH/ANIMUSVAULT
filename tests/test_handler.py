@@ -1,6 +1,6 @@
 import logging
 logging.basicConfig(level=logging.INFO)
-from browser_handler import BrowserExtractor
+from engine.browser_handler import BrowserExtractor
 from PySide6.QtWidgets import QApplication
 import sys
 app = QApplication(sys.argv)

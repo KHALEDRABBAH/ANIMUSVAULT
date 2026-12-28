@@ -11,7 +11,7 @@ import struct
 import sys
 from typing import BinaryIO, Iterable, Optional
 
-from app_brand import resolve_app_data_dir
+from ui.app_brand import resolve_app_data_dir
 
 NATIVE_HOST_NAME = "com.animusvault.downloader"
 
@@ -74,13 +74,15 @@ def register_windows_native_host(
     if not origins:
         return False, "Provide your unpacked Chrome/Edge extension ID from chrome://extensions."
 
-    base_dir = os.path.abspath(app_dir or os.path.dirname(os.path.abspath(__file__)))
+    base_dir = os.path.abspath(app_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     data_dir = resolve_app_data_dir(local=True)
     host_dir = os.path.join(data_dir, "native_host")
     os.makedirs(host_dir, exist_ok=True)
 
     bat_path = os.path.join(host_dir, "animusvault_native_host.bat")
-    native_py = os.path.join(base_dir, "native_host.py")
+    native_py = os.path.join(base_dir, "bridge", "native_host.py")
+    if not os.path.isfile(native_py):
+        native_py = os.path.join(base_dir, "native_host.py")
     python_exe = sys.executable
 
     bat_content = f'@echo off\r\n"{python_exe}" "{native_py}"\r\n'

@@ -10,8 +10,8 @@ import os
 
 import pytest
 
-import bridge_protocol
-from bridge_protocol import (
+import bridge.bridge_protocol as bridge_protocol
+from bridge.bridge_protocol import (
     BridgeAuthError,
     client_handshake,
     client_proof,
@@ -127,7 +127,7 @@ class _FakeConnection:
 
 
 def _bridge(qapp):
-    from extension_bridge import ExtensionBridge
+    from bridge.extension_bridge import ExtensionBridge
     return ExtensionBridge(auth_token=TOKEN)
 
 
@@ -196,7 +196,7 @@ def test_bridge_rejects_wrong_proof_and_bad_origin(qapp):
 
 
 def test_bridge_pins_extension_id_when_configured(qapp):
-    from extension_bridge import ExtensionBridge
+    from bridge.extension_bridge import ExtensionBridge
     bridge = ExtensionBridge(
         auth_token=TOKEN, allowed_extension_ids=["goodid123"])
     hello, _auth_for = _session()

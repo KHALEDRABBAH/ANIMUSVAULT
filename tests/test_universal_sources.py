@@ -9,8 +9,8 @@ import pytest
 
 from authentication.browser_session import temp_netscape_cookiefile
 from discovery.input import InputKind, detect_input_kind
-from link_resolver import LinkResolver
-from site_handlers import (
+from engine.link_resolver import LinkResolver
+from engine.site_handlers import (
     DropboxHandler,
     GitHubHandler,
     GoogleDriveHandler,
@@ -180,7 +180,7 @@ def test_link_resolver_synthesizes_format_and_passes_cookiefile(monkeypatch):
 
 
 def test_sharepoint_view_only_videomanifest_helpers_and_routing():
-    from sharepoint import is_videomanifest_url, clean_videomanifest_url
+    from engine.sharepoint import is_videomanifest_url, clean_videomanifest_url
 
     manifest = (
         "https://contoso-my.sharepoint.com/_api/v2.1/drives/b!123/items/456"
@@ -195,11 +195,11 @@ def test_sharepoint_view_only_videomanifest_helpers_and_routing():
 
 
 def test_sharepoint_manifest_uses_concurrent_fragments_in_ytdlp(tmp_path, monkeypatch):
-    from downloader import DownloadManager, TaskState
+    from engine.downloader import DownloadManager, TaskState
 
     ffmpeg_path = tmp_path / "ffmpeg.exe"
     ffmpeg_path.write_bytes(b"ffmpeg")
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: str(ffmpeg_path))
     captured = {}
 
     class FakeYoutubeDL:
@@ -246,7 +246,7 @@ def test_sharepoint_manifest_uses_concurrent_fragments_in_ytdlp(tmp_path, monkey
 
 
 def test_sharepoint_stream_and_share_urls_detected_and_parsed():
-    from sharepoint import (
+    from engine.sharepoint import (
         is_sharepoint_video_url,
         parse_stream_url,
         transform_url_to_videomanifest,

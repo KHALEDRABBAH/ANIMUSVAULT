@@ -7,11 +7,11 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from app_brand import resolve_app_data_dir
+from ui.app_brand import resolve_app_data_dir
 
 logger = logging.getLogger(__name__)
 
-_LEGACY_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nexload.db")
+_LEGACY_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nexload.db")
 
 
 def _compute_default_db_path() -> str:

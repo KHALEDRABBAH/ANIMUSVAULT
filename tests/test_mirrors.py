@@ -2,7 +2,7 @@
 import os
 
 from conftest import wait_until, make_task
-from downloader import TaskState
+from engine.downloader import TaskState
 
 
 def test_metalink_parses_all_mirrors(tmp_path):

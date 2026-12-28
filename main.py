@@ -6,10 +6,10 @@ import logging, os, sys
 from logging.handlers import RotatingFileHandler
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
-from downloader import DownloadManager
-from gui_fluent import MainWindow
-from scheduler import Scheduler
-from app_brand import APP_NAME, LEGACY_INSTANCE_LOCK, resolve_app_data_dir
+from engine.downloader import DownloadManager
+from ui.gui_fluent import MainWindow
+from engine.scheduler import Scheduler
+from ui.app_brand import APP_NAME, LEGACY_INSTANCE_LOCK, resolve_app_data_dir
 
 
 def setup_logging() -> None:
@@ -75,7 +75,7 @@ def main() -> None:
                     info = json.load(f)
                 
                 async def send_ipc():
-                    from bridge_protocol import client_handshake
+                    from bridge.bridge_protocol import client_handshake
                     async with websockets.connect(f"ws://127.0.0.1:{info['port']}") as ws:
                         auth = await client_handshake(ws, info["token"])
                         for arg in sys.argv[1:]:
@@ -99,7 +99,7 @@ def main() -> None:
     manager = DownloadManager(save_dir=save_dir)
 
 
-    from app_brand import AnimusVaultTokenRepository
+    from ui.app_brand import AnimusVaultTokenRepository
     from pyside6_fluent_ui.theme import FluentThemeManager, ThemeMode
     from pyside6_fluent_ui.style import render_qss_file
     from pathlib import Path

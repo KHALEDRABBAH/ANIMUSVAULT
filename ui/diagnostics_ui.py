@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 from pyside6_fluent_ui.style import set_fluent_property
-from app_brand import APP_NAME
+from ui.app_brand import APP_NAME
 
 class DiagnosticsDialog(QDialog):
     def __init__(self, mgr, parent=None):
@@ -75,7 +75,7 @@ class DiagnosticsDialog(QDialog):
         active_tasks = [t for t in self.mgr.tasks.values()
                         if getattr(getattr(t, "state", None), "name", "") in active_states]
         lines.append(f"Active Tasks: {len(active_tasks)}")
-        from utils import fmt_speed
+        from engine.utils import fmt_speed
         lines.append(f"Current Aggregate Speed: {fmt_speed(self.mgr.get_total_speed())}")
         global_limit = int(getattr(self.mgr, "_global_speed_limit", 0) or 0)
         lines.append("Global Speed Limit: Unlimited" if global_limit <= 0 else
@@ -98,7 +98,7 @@ class DiagnosticsDialog(QDialog):
         except Exception as exc:
             lines.append(f"yt-dlp: unavailable ({type(exc).__name__})")
         try:
-            from video_formats import find_ffmpeg
+            from engine.video_formats import find_ffmpeg
             ffmpeg = find_ffmpeg()
             lines.append(f"FFmpeg: {ffmpeg or 'unavailable'}")
         except Exception:

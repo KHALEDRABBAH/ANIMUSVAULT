@@ -1,11 +1,11 @@
-from link_resolver import ResolvedLink
-from ui_components import SettingsDialog, VideoFormatDialog
-from downloader import DownloadManager
+from engine.link_resolver import ResolvedLink
+from ui.ui_components import SettingsDialog, VideoFormatDialog
+from engine.downloader import DownloadManager
 from PySide6.QtWidgets import QDialog
 
 
 def test_video_format_dialog_queues_the_exact_selected_source(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr("video_formats.find_ffmpeg", lambda: str(tmp_path / "ffmpeg.exe"))
+    monkeypatch.setattr("engine.video_formats.find_ffmpeg", lambda: str(tmp_path / "ffmpeg.exe"))
     result = ResolvedLink(
         original_url="https://video.example/watch/abc",
         direct_url="https://video.example/watch/abc",

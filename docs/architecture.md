@@ -3,24 +3,37 @@
 ## Package map (current, wired into main.py)
 
 ```
-downloader.py          DownloadTask — segmented HTTP engine,
-                       P0 reliability (range validation, .part resume, segment
-                       integrity, recovery, checksums, duplicates, signed-URL
-                       refresh, mirror rotation), configurable retries/timeouts,
+engine/                Download engine & backend modules
+  downloader.py        DownloadTask — segmented HTTP engine, P0 reliability,
                        SSRF validator (_validate_url)
-transfer_core.py       TaskState, SegmentSpec, shared BandwidthLimiter
-download_manager.py    DownloadManager — persistent queue priorities, fair
+  transfer_core.py     TaskState, SegmentSpec, shared BandwidthLimiter
+  download_manager.py  DownloadManager — persistent queue priorities, fair
                        global/per-host limits, scheduler hooks, task lifecycle
-app_helpers.py         Pure GUI shell helpers (resource_path, categories,
-                       clipboard fingerprint, dark titlebar, URL basename)
-video_formats.py       Validated yt-dlp source-format choices and quality preselection
-link_resolver.py       URL classification -> engine choice (requests/yt-dlp/
+  video_formats.py     Validated yt-dlp source-format choices & clip trimming
+  link_resolver.py     URL classification -> engine choice (requests/yt-dlp/
                        playwright), site handlers
-browser_handler.py     Playwright extraction (datanodes + generic), lifecycle-safe
-site_handlers.py       per-site handlers
-sharepoint.py          SharePoint / Stream view-only DASH extraction
-scheduler.py           start/stop window + time-based bandwidth schedule
-database.py            SQLite persistence + PRAGMA user_version migrations
+  browser_handler.py   Playwright extraction (datanodes + generic)
+  site_handlers.py     per-site handlers
+  sharepoint.py        SharePoint / Stream view-only DASH extraction & probe
+  scheduler.py         start/stop window + time-based bandwidth schedule
+  database.py          SQLite persistence + PRAGMA user_version migrations
+  integrity.py         hashing, checksum normalization, URL redaction
+  aria2_engine.py      aria2 RPC daemon wrapper
+  archive_extractor.py Safe archive extraction (Zip-Bomb guarded)
+  post_actions.py      Post-download system actions
+  updater.py           Self-update checker
+  signals.py / utils.py Qt signals & shared helpers
+bridge/                Browser extension WebSocket & Native Messaging host
+ui/                    UI / UX layer (views, dialogs, widgets, theme, i18n)
+  gui_fluent.py        MainWindow (active UI) — wiring, workers, signals
+  ui_components.py     Backward-compatible re-export barrel for ui/ dialogs & widgets
+  app_brand.py         Branding & Fluent token repository
+  app_helpers.py       Pure GUI shell helpers (resource_path, categories, etc.)
+  card_ui.py / diagnostics_ui.py / help_center_ui.py / translations.py
+  _shared.py           Shared LiveTranslator instance
+  components/          speed_graph.py, metric_card.py, segment_map.py, drafts
+  dialogs/             settings.py, video_format.py, playlist.py, discovery.py,
+                       transfer_prompts.py, torrent_selection.py
 discovery/             content discovery package
   models.py            DiscoveredResource / DiscoveryResult / ResourceKind / Confidence
   classifier.py        MIME-first classification (extensions are lowest trust)
@@ -31,14 +44,9 @@ discovery/             content discovery package
 authentication/        auth package
   credentials.py       DPAPI-encrypted opt-in credential store + redaction
   browser_session.py   BrowserSession / SessionStore / harvest_browser_session
-integrity.py           hashing, checksum normalization, URL redaction
-gui_fluent.py          MainWindow (active UI) — wiring, workers, signals
-ui_components.py       Backward-compatible re-export barrel for ui/ dialogs & widgets
-ui/                    Modular UI package (canonical dialogs & widgets):
-  _shared.py           Shared LiveTranslator instance
-  components/          speed_graph.py, metric_card.py, segment_map.py, drafts
-  dialogs/             settings.py, video_format.py, playlist.py, discovery.py,
-                       transfer_prompts.py, torrent_selection.py
+assets/                branding/ & icons/
+installer/             ANIMUSVAULT.iss, version_info.txt, launchers/
+scripts/               Developer asset generators (gen_icon.py, gen_svgs.py)
 tests/                 pytest suite (220 tests, including local HTTP and media-tool fixtures)
 ```
 

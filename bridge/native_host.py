@@ -14,9 +14,13 @@ import subprocess
 import sys
 import time
 
-from app_brand import resolve_app_data_dir
-from bridge_protocol import client_handshake
-from native_messaging import decode_native_message, encode_native_message
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from ui.app_brand import resolve_app_data_dir
+from bridge.bridge_protocol import client_handshake
+from bridge.native_messaging import decode_native_message, encode_native_message
 
 
 def _read_bridge_info() -> dict | None:
@@ -34,7 +38,7 @@ def _read_bridge_info() -> dict | None:
 
 
 def _launch_app() -> None:
-    app_dir = os.path.dirname(os.path.abspath(__file__))
+    app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     exe = os.path.join(app_dir, "ANIMUSVAULT.exe")
     creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     if os.path.isfile(exe):

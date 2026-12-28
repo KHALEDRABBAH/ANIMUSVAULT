@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 from pyside6_fluent_ui.style import set_fluent_property
 from ui._shared import _tr
-from utils import fmt_size
+from engine.utils import fmt_size
 
 
 class PlaylistSelectionDialog(QDialog):
@@ -160,7 +160,7 @@ class PlaylistQualityDialog(QDialog):
     QUALITY_CAPS = (2160, 1440, 1080, 720, 480, 360, 240)
 
     def __init__(self, items, playlist_title="Playlist", parent=None):
-        from video_formats import build_video_format_choices, find_ffmpeg
+        from engine.video_formats import build_video_format_choices, find_ffmpeg
 
         super().__init__(parent)
         self.items = list(items)

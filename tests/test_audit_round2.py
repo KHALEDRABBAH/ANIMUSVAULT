@@ -14,17 +14,17 @@ import zipfile
 
 import pytest
 
-import archive_extractor
+import engine.archive_extractor as archive_extractor
 from authentication.credentials import (
     CredentialStore,
     load_archive_passwords,
     save_archive_passwords,
 )
-from link_resolver import LinkResolver
-from scheduler import Scheduler
-from sharepoint import _unique_sharepoint_filename
-from translations import TRANSLATIONS
-from utils import sanitize_filename
+from engine.link_resolver import LinkResolver
+from engine.scheduler import Scheduler
+from engine.sharepoint import _unique_sharepoint_filename
+from ui.translations import TRANSLATIONS
+from engine.utils import sanitize_filename
 
 
 def test_corrupt_credential_store_is_backed_up_before_overwrite(tmp_path):
@@ -87,7 +87,7 @@ def test_link_resolver_safe_request_blocks_ssrf_redirect(monkeypatch):
     )
     # Temporarily disable private escape hatch so SSRF check enforces real policy
     monkeypatch.setenv("DOWNLOADER_ALLOW_PRIVATE", "0")
-    monkeypatch.setattr("downloader._ALLOW_PRIVATE_HOSTS", False, raising=False)
+    monkeypatch.setattr("engine.downloader._ALLOW_PRIVATE_HOSTS", False, raising=False)
     with pytest.raises(ValueError, match="Blocked unsafe"):
         resolver._safe_request("GET", "https://example.com/start")
 
@@ -103,7 +103,7 @@ def test_unique_sharepoint_filename_avoids_collisions():
 
 
 def test_scheduler_persists_paused_by_schedule(tmp_path):
-    from downloader import DownloadManager, TaskState
+    from engine.downloader import DownloadManager, TaskState
     mgr = DownloadManager(save_dir=str(tmp_path))
     tid = mgr.add_task("https://example.com/a.zip", filename="a.zip")
     mgr.tasks[tid].state = TaskState.DOWNLOADING

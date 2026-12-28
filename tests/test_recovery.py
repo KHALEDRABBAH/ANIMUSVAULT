@@ -1,9 +1,9 @@
 """P0-C: crash/restart recovery reconciling database state with the filesystem."""
 import os
 
-import downloader as downloader_mod
+import engine.downloader as downloader_mod
 from conftest import wait_until, make_task
-from downloader import TaskState
+from engine.downloader import TaskState
 
 
 def test_reconcile_segmented_parts(tmp_path):

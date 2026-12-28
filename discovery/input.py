@@ -136,7 +136,7 @@ def _is_youtube_video_url(url: str) -> bool:
 def _is_sharepoint_video_url(url: str) -> bool:
     """Recognize SharePoint / Microsoft Stream video URLs (stream.aspx, /:v:/, videomanifest)."""
     try:
-        from sharepoint import is_sharepoint_video_url
+        from engine.sharepoint import is_sharepoint_video_url
         return is_sharepoint_video_url(url)
     except Exception:
         return False

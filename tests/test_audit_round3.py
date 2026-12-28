@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import socket
 
-import downloader as dl_mod
-from aria2_engine import _find_free_local_port
-from site_handlers import GoogleDriveHandler
-from ui_components import SettingsDialog
+import engine.downloader as dl_mod
+from engine.aria2_engine import _find_free_local_port
+from engine.site_handlers import GoogleDriveHandler
+from ui.ui_components import SettingsDialog
 
 
 def test_validate_url_blocks_ipv4_mapped_and_unspecified(monkeypatch):

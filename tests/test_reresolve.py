@@ -2,7 +2,7 @@
 import os
 
 from conftest import wait_until, make_task
-from downloader import TaskState
+from engine.downloader import TaskState
 
 
 def test_expired_signed_url_refreshed_and_resumed(tmp_path, make_server):

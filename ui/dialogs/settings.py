@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from downloader import DownloadManager
+from engine.downloader import DownloadManager
 from pyside6_fluent_ui.style import set_fluent_property
 from ui._shared import _tr
 
@@ -560,7 +560,7 @@ class SettingsDialog(QDialog):
             
     def _run_ytdlp_update(self):
         import threading
-        from updater import upgrade_ytdlp
+        from engine.updater import upgrade_ytdlp
         self.ytdlp_update_btn.setEnabled(False)
         self.ytdlp_update_status.setText(_tr("Updating yt-dlp…"))
         def _worker():
@@ -574,7 +574,7 @@ class SettingsDialog(QDialog):
 
     def _register_native_host(self):
         from PySide6.QtWidgets import QMessageBox
-        from native_messaging import register_windows_native_host
+        from bridge.native_messaging import register_windows_native_host
         ext_id = self.native_ext_id.text().strip()
         ok, msg = register_windows_native_host([ext_id])
         if ok:

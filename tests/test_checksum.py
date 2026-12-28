@@ -3,7 +3,7 @@ import hashlib
 import os
 
 from conftest import wait_until, make_task
-from downloader import TaskState
+from engine.downloader import TaskState
 
 
 def _sha256(path):

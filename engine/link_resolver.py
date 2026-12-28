@@ -15,8 +15,8 @@ from urllib.parse import quote, urljoin, urlparse, unquote
 
 import requests
 from bs4 import BeautifulSoup
-from utils import sanitize_filename as _sanitize_filename  # breaks downloader <-> link_resolver cycle
-from integrity import redact_url, redact_text_urls
+from engine.utils import sanitize_filename as _sanitize_filename  # breaks downloader <-> link_resolver cycle
+from engine.integrity import redact_url, redact_text_urls
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ class ResolvedLink:
 
 
 import cloudscraper
-from site_handlers import SITE_HANDLERS, SESSION_HEADERS
+from engine.site_handlers import SITE_HANDLERS, SESSION_HEADERS
 
 BROWSER_REQUIRED_DOMAINS = [
     "datanodes.to", "1fichier.com", "uploadhaven.com",
@@ -304,7 +304,7 @@ class LinkResolver:
                       timeout: int = 12, max_redirects: int = 6,
                       headers: Optional[dict] = None):
         """Follow redirects manually while validating every hop with _validate_url (SSRF guard)."""
-        from downloader import _validate_url
+        from engine.downloader import _validate_url
         current = url
         for _ in range(max_redirects + 1):
             if not _validate_url(current):

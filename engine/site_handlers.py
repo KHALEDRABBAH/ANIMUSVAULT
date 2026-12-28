@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlsplit, urlun
 
 import requests
 from bs4 import BeautifulSoup
-from integrity import redact_text_urls
+from engine.integrity import redact_text_urls
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +104,7 @@ class GoogleDriveHandler(BaseSiteHandler):
         try:
             resp = None
             current = candidate
-            from downloader import _validate_url
+            from engine.downloader import _validate_url
             for _ in range(6):
                 if not _validate_url(current):
                     logger.warning("[GDRIVE] Blocked unsafe redirect target")

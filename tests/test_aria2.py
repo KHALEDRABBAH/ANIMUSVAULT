@@ -1,6 +1,6 @@
 import logging
 logging.basicConfig(level=logging.INFO)
-from downloader import DownloadTask, TaskState
+from engine.downloader import DownloadTask, TaskState
 import time
 
 task = DownloadTask(task_id='TEST01', url='magnet:?xt=urn:btih:3A38706240212F3BE9CE3CA3EC3A81A9DF66F945&dn=ubuntu-22.04.3-desktop-amd64.iso', save_dir='.')

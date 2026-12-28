@@ -22,15 +22,15 @@ from urllib.parse import urlsplit
 
 import websockets
 from PySide6.QtCore import QThread, Signal
-from app_brand import resolve_app_data_dir
-from bridge_protocol import (
+from ui.app_brand import resolve_app_data_dir
+from bridge.bridge_protocol import (
     PROTOCOL_VERSION,
     is_valid_nonce,
     new_nonce,
     server_proof,
     verify_client_proof,
 )
-from integrity import redact_url
+from engine.integrity import redact_url
 
 logger = logging.getLogger(__name__)
 
@@ -236,7 +236,7 @@ class ExtensionBridge(QThread):
                     headers = {k: v for k, v in headers.items() if v}
 
                     if message_type == "sharepoint-session":
-                        from sharepoint import _is_sharepoint_host
+                        from engine.sharepoint import _is_sharepoint_host
                         parsed = urlsplit(url)
                         host = (parsed.hostname or "").lower().rstrip(".")
                         path_low = (parsed.path or "").lower()
@@ -257,7 +257,7 @@ class ExtensionBridge(QThread):
                         continue
 
                     if message_type == "sharepoint-manifest":
-                        from sharepoint import is_videomanifest_url, clean_videomanifest_url
+                        from engine.sharepoint import is_videomanifest_url, clean_videomanifest_url
                         filename = data.get("filename", "")
                         total_size = data.get("totalBytes", 0)
                         if (not is_videomanifest_url(url)
