@@ -60,5 +60,34 @@ jobs:
           node --check browser_extension/media_sniffer.js
           node --check browser_extension/youtube_content.js
 
+      - name: Check architecture dependency boundaries
+        run: |
+          python -c "
+          import ast, pathlib, sys
+          pkgs = ('engine', 'ui', 'bridge', 'discovery', 'authentication')
+          skip = {'.git', '.venv', '__pycache__', 'build', 'dist', '.pytest_cache', 'pyside6_fluent_ui', 'tests'}
+          bad = []
+          for p in sorted(pathlib.Path('.').rglob('*.py')):
+              if any(s in p.parts for s in skip):
+                  continue
+              src = p.parts[0] if p.parts[0] in pkgs else 'root'
+              tree = ast.parse(p.read_text(encoding='utf-8'), str(p))
+              for n in ast.walk(tree):
+                  tgts = []
+                  if isinstance(n, ast.ImportFrom) and n.module:
+                      tgts.append(n.module.split('.')[0])
+                  elif isinstance(n, ast.Import):
+                      tgts.extend(a.name.split('.')[0] for a in n.names)
+                  for t in tgts:
+                      if src in ('engine', 'bridge', 'discovery', 'authentication') and t == 'ui':
+                          bad.append(f'{p}:{n.lineno}: illegal {src} -> ui import')
+                      if src == 'engine' and t == 'bridge':
+                          bad.append(f'{p}:{n.lineno}: illegal engine -> bridge import')
+          if bad:
+              print('\n'.join(bad))
+              sys.exit(1)
+          print('Architecture boundaries OK (0 violations)')
+          "
+
       - name: Run pytest suite
         run: python -m pytest tests -q --tb=short

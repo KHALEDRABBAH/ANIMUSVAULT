@@ -11,7 +11,7 @@ import struct
 import sys
 from typing import BinaryIO, Iterable, Optional
 
-from ui.app_brand import resolve_app_data_dir
+from engine.paths import resolve_app_data_dir
 
 NATIVE_HOST_NAME = "com.animusvault.downloader"
 

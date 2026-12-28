@@ -18,7 +18,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from ui.app_brand import resolve_app_data_dir
+from engine.paths import resolve_app_data_dir
 from bridge.bridge_protocol import client_handshake
 from bridge.native_messaging import decode_native_message, encode_native_message
 

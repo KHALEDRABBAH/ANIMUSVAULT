@@ -1,42 +1,22 @@
 """ANIMUSVAULT product identity and shared visual tokens."""
 from __future__ import annotations
 
-import os
-import sys
-
+from engine.paths import (
+    APP_NAME,
+    APP_VERSION,
+    LEGACY_INSTANCE_LOCK,
+    LEGACY_UNIX_DATA_DIR,
+    LEGACY_WINDOWS_DATA_DIR,
+    resolve_app_data_dir,
+)
 from pyside6_fluent_ui.tokens import ResolvedTheme, TokenRepository
 
 
-APP_NAME = "ANIMUSVAULT"
-APP_VERSION = "1.0.0"
 PRIMARY_TAGLINE = "EXTRACT ANYTHING. LEAVE NO TRACE."
 SECONDARY_TAGLINE = "EVERY LINK HAS A TARGET."
 BRAND_RED = "#C82337"
 BRAND_RED_HOVER = "#E03146"
 BRAND_RED_BRIGHT = "#F05668"
-
-# Legacy directory names are retained only to keep existing user data,
-# credentials, settings, and logs in place after upgrading.
-LEGACY_WINDOWS_DATA_DIR = "AssacalimiDownloader"
-LEGACY_UNIX_DATA_DIR = ".assacalimidownloader"
-LEGACY_INSTANCE_LOCK = ".assacalimi.lock"
-
-
-def resolve_app_data_dir(*, local: bool = False) -> str:
-    """Use the new product folder for fresh installs and reuse an existing one."""
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA" if local else "APPDATA") or os.path.expanduser("~")
-        new_path = os.path.join(base, APP_NAME)
-        legacy_path = os.path.join(base, LEGACY_WINDOWS_DATA_DIR)
-    else:
-        base = os.path.expanduser("~")
-        new_path = os.path.join(base, ".animusvault")
-        legacy_path = os.path.join(base, LEGACY_UNIX_DATA_DIR)
-    if os.path.isdir(legacy_path):
-        return legacy_path
-    if os.path.isdir(new_path):
-        return new_path
-    return new_path
 
 
 BRAND_THEME_OVERRIDES = {

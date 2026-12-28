@@ -18,7 +18,7 @@ import logging
 import os
 from dataclasses import dataclass
 from typing import Dict, Optional
-from ui.app_brand import resolve_app_data_dir
+from engine.paths import resolve_app_data_dir
 
 logger = logging.getLogger(__name__)
 

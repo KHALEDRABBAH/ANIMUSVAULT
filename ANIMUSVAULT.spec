@@ -26,7 +26,7 @@ a = Analysis(
         'engine.browser_handler', 'engine.database',
         'engine.download_manager', 'engine.downloader',
         'engine.integrity', 'engine.link_resolver',
-        'engine.post_actions', 'engine.scheduler',
+        'engine.paths', 'engine.post_actions', 'engine.scheduler',
         'engine.sharepoint', 'engine.signals',
         'engine.site_handlers', 'engine.transfer_core',
         'engine.updater', 'engine.utils', 'engine.video_formats',

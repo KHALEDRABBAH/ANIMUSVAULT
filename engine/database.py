@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from ui.app_brand import resolve_app_data_dir
+from engine.paths import resolve_app_data_dir
 
 logger = logging.getLogger(__name__)
 

@@ -22,7 +22,7 @@ import tempfile
 from typing import Dict, Iterator, Optional
 from urllib.parse import urlsplit
 from engine.integrity import redact_text_urls
-from ui.app_brand import resolve_app_data_dir
+from engine.paths import resolve_app_data_dir
 
 logger = logging.getLogger(__name__)
 

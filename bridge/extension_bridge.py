@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 import websockets
 from PySide6.QtCore import QThread, Signal
-from ui.app_brand import resolve_app_data_dir
+from engine.paths import resolve_app_data_dir
 from bridge.bridge_protocol import (
     PROTOCOL_VERSION,
     is_valid_nonce,
