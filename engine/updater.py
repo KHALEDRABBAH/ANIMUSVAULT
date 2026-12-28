@@ -73,16 +73,23 @@ def check_ytdlp_update(timeout: int = 10, fetcher=None) -> UpdateCheckResult:
         return UpdateCheckResult(installed, "", False, error=str(exc))
 
 
-def build_ytdlp_upgrade_command(python_executable: Optional[str] = None) -> list[str]:
+def build_ytdlp_upgrade_command(
+    python_executable: Optional[str] = None,
+    *,
+    include_extras: bool = False,
+) -> list[str]:
     exe = python_executable or sys.executable
-    return [exe, "-m", "pip", "install", "--upgrade", "--quiet", "yt-dlp", "yt-dlp-ejs"]
+    pkgs = ["yt-dlp", "yt-dlp-ejs"]
+    if include_extras:
+        pkgs.extend(["gallery-dl", "curl-cffi"])
+    return [exe, "-m", "pip", "install", "--upgrade", "--quiet", *pkgs]
 
 
-def upgrade_ytdlp(timeout: int = 180) -> tuple[bool, str]:
-    """Upgrade yt-dlp in the current Python environment (not available in frozen exe)."""
+def upgrade_ytdlp(timeout: int = 180, *, include_extras: bool = False) -> tuple[bool, str]:
+    """Upgrade yt-dlp (and optional media extractors) in the current Python environment."""
     if getattr(sys, "frozen", False):
         return False, "Self-updating pip packages is disabled in the frozen executable build."
-    cmd = build_ytdlp_upgrade_command()
+    cmd = build_ytdlp_upgrade_command(include_extras=include_extras)
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
         res = subprocess.run(
@@ -90,7 +97,8 @@ def upgrade_ytdlp(timeout: int = 180) -> tuple[bool, str]:
             creationflags=creationflags,
         )
         if res.returncode == 0:
-            return True, "yt-dlp updated successfully. Restart ANIMUSVAULT to load the new version."
+            label = "yt-dlp + extractors" if include_extras else "yt-dlp"
+            return True, f"{label} updated successfully. Restart ANIMUSVAULT to load the new version."
         err = (res.stderr or res.stdout or "").strip().splitlines()
         return False, err[-1] if err else f"pip exited with code {res.returncode}"
     except Exception as exc:

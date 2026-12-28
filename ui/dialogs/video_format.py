@@ -180,6 +180,19 @@ class VideoFormatDialog(QDialog):
         self.trim_status_label.setObjectName("VideoFormatHint")
         self.trim_status_label.setWordWrap(True)
         form.addWidget(self.trim_status_label, 10, 1)
+
+        self.sponsorblock_cb = QCheckBox(_tr("Remove sponsors & self-promo (SponsorBlock)"))
+        self.sponsorblock_cb.setEnabled(self._ffmpeg_available)
+        form.addWidget(self.sponsorblock_cb, 11, 1)
+
+        from engine.whisper_subs import find_whisper_backend
+        _wb = find_whisper_backend()
+        self.whisper_srt_cb = QCheckBox(
+            _tr("Auto-generate local SRT subtitles (Whisper AI)")
+            if _wb else _tr("Auto-generate SRT subtitles (install faster-whisper)")
+        )
+        self.whisper_srt_cb.setEnabled(_wb is not None)
+        form.addWidget(self.whisper_srt_cb, 12, 1)
         layout.addLayout(form)
 
         self._hint = QLabel()
@@ -394,6 +407,8 @@ class VideoFormatDialog(QDialog):
             "clip_start": clip_start,
             "clip_end": clip_end,
             "exact_cut": exact_cut,
+            "sponsorblock": self.sponsorblock_cb.isChecked(),
+            "whisper_srt": self.whisper_srt_cb.isChecked(),
         }
         self.accept()
 

@@ -179,6 +179,8 @@ class DownloadTask:
         ytdlp_clip_start: Optional[float] = None,
         ytdlp_clip_end: Optional[float] = None,
         ytdlp_exact_cut: bool = True,
+        ytdlp_sponsorblock: bool = False,
+        ytdlp_whisper_srt: bool = False,
         dynamic_splitting: bool = True,
     ) -> None:
         self.task_id = task_id
@@ -240,6 +242,8 @@ class DownloadTask:
             self.ytdlp_clip_start = None
             self.ytdlp_clip_end = None
         self.ytdlp_exact_cut = bool(ytdlp_exact_cut)
+        self.ytdlp_sponsorblock = bool(ytdlp_sponsorblock)
+        self.ytdlp_whisper_srt = bool(ytdlp_whisper_srt)
         self.dynamic_splitting = bool(dynamic_splitting)
         if (isinstance(ytdlp_output_template, str)
                 and len(ytdlp_output_template) <= 240
@@ -1771,6 +1775,13 @@ class DownloadTask:
             clip_end = self.ytdlp_clip_end if self.ytdlp_clip_end is not None else float("inf")
             ydl_opts["download_ranges"] = download_range_func(None, [(clip_start, clip_end)])
             ydl_opts["force_keyframes_at_cuts"] = bool(self.ytdlp_exact_cut)
+        if self.ytdlp_sponsorblock and has_ffmpeg:
+            ydl_opts.setdefault("postprocessors", []).extend([
+                {"key": "SponsorBlock", "categories": ["sponsor", "selfpromo", "interaction"]},
+                {"key": "ModifyChapters", "remove_sponsor_segments": ["sponsor", "selfpromo", "interaction"]},
+            ])
+        from engine.link_resolver import get_ytdlp_runtime_opts
+        ydl_opts.update(get_ytdlp_runtime_opts(self.db))
 
         # View-only SharePoint/Stream DASH manifests download significantly faster
         # with concurrent fragments and no playlist expansion.
@@ -1838,6 +1849,11 @@ class DownloadTask:
                             self.filename = os.path.basename(final_path) if final_path else self.filename
                             logger.warning("[TASK-%s] yt-dlp: could not locate final file! path=%s", self.task_id, final_path)
                         self.signals.filename_resolved.emit(self.task_id, self.filename)
+            if self.ytdlp_whisper_srt and final_path and os.path.isfile(final_path):
+                from engine.whisper_subs import transcribe_media_to_srt
+                w_ok, w_res = transcribe_media_to_srt(final_path)
+                if not w_ok:
+                    logger.info("[TASK-%s] Whisper skipped: %s", self.task_id, w_res)
             self._complete()
         except Exception as exc:
             if "stopped by user" in str(exc).lower():

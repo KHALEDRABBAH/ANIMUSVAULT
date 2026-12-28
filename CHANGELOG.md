@@ -19,6 +19,13 @@ All notable changes to **ANIMUSVAULT** (`Assaclimi Downloader`) are recorded her
 - Fixed dynamic segment-splitting race conditions with `segments_json` crash recovery, unified armed post-download power action confirmation, and added HMAC challenge-response bridge protocol v2 (`45e38e1`).
 
 ### Features & UI
+- Added **Smart LinkGrabber** & batch URL pattern expansion (`[001-050]`, `[1-10:2]`, `[a-z]`) (`engine/batch_patterns.py`, `ui/dialogs/link_grabber.py`).
+- Added **Command Palette (`Ctrl+K`)** (`ui/dialogs/command_palette.py`) and always-on-top **Floating Drop Basket** (`ui/components/drop_basket.py`).
+- Added **SponsorBlock** segment removal and optional local offline **Whisper AI** `.srt` transcription hooks (`engine/whisper_subs.py`, `ui/dialogs/video_format.py`).
+- Added optional **Debrid** client (Real-Debrid / AllDebrid / TorBox, DPAPI-encrypted tokens), **RSS/Atom auto-download feed store**, **`N_m3u8DL-RE` sidecar**, **`gallery-dl` adapter**, **Plugin Loader**, **`curl_cffi` TLS impersonation + `deno`/`node` JS runtime + `bgutil` PO-token hooks**, **content-hash dedup**, and **FTP/SFTP/WebDAV classifier** (`engine/`).
+- Added opt-in authenticated **FastAPI REST API & Mobile Web UI** (`bridge/rest_api.py`, `127.0.0.1:9910`, Bearer token) and stdio **MCP JSON-RPC 2.0 server** (`bridge/mcp_server.py`).
+- Upgraded `browser_extension/media_sniffer.js` with `cat-catch`-style kind filter chips (`ALL`/`HLS`/`DASH`/`VIDEO`/`AUDIO`), regex filter, **Copy**, and **Send All**.
+- Extended `engine/updater.py` to upgrade `yt-dlp`, `yt-dlp-ejs`, `gallery-dl`, and `curl-cffi`.
 - Added video start/end clip trimming via `yt-dlp` `download_ranges` and FFmpeg (`a990cfb`).
 - Redesigned Obsidian & Crimson Fluent Workbench UI with inline quick-add bar, compact KPI cards, smooth Bezier `SpeedGraph`, and mini segment progress strips (`9733cca`).
 - Added universal source support (Google Drive/Docs, Dropbox, OneDrive, GitHub, HuggingFace, Gofile v2, social media, HLS/DASH, SharePoint view-only DASH) plus `media_sniffer.js`, Native Messaging host, archive extraction, post-actions, and updater (`88337a4`, `6c5f2fc`, `3e10f2f`, `7bf6964`).

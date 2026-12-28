@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-41CD52?logo=qt&logoColor=white" alt="PySide6 Fluent UI" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Manifest V3 extension" />
-    <img src="https://img.shields.io/badge/Tests-220%20passed-2ea44f" alt="220 pytest tests passed" />
+    <img src="https://img.shields.io/badge/Tests-233%20passed-2ea44f" alt="233 pytest tests passed" />
   </p>
 
   <p>
@@ -40,7 +40,9 @@
 |---|---|
 | **Segmented HTTP Engine** | Multi-segment downloads with strict `206 Partial Content` and `Content-Range` validation, dynamic segment splitting, `.part` staging, atomic finalization, and crash recovery (`engine/downloader.py`). |
 | **Universal Extraction** | Handles direct links, Google Drive/Docs, Dropbox, OneDrive, GitHub, HuggingFace, Gofile, social media (via `yt-dlp`), HLS/DASH manifests, and SharePoint Stream recordings including view-only DASH manifests (`engine/link_resolver.py`, `engine/sharepoint.py`). |
-| **Video Controls & Trimming** | Choose source resolution, extract audio (MP3/M4A/FLAC), pick subtitles, embed thumbnails/metadata, and trim start/end time ranges with FFmpeg (`ui/dialogs/video_format.py`, `engine/video_formats.py`). |
+| **Video Controls & Trimming** | Choose source resolution, extract audio (MP3/M4A/FLAC), pick subtitles, embed thumbnails/metadata, trim start/end ranges with FFmpeg, remove sponsors (**SponsorBlock**), and optionally generate offline **Whisper AI** `.srt` subtitles (`ui/dialogs/video_format.py`, `engine/whisper_subs.py`). |
+| **Next-Gen Power Tools** | **Smart LinkGrabber**, batch URL patterns (`[001-050]`, `[a-z]`), **Command Palette (`Ctrl+K`)**, **Floating Drop Basket**, RSS/Atom auto-download feeds, optional **Debrid** (Real-Debrid / AllDebrid / TorBox), **Plugin Loader**, content-hash dedup, and optional `N_m3u8DL-RE`, `gallery-dl`, `curl_cffi`, and `bgutil` PO-token hooks. |
+| **Remote API & MCP Server** | Opt-in authenticated **FastAPI REST API & Mobile Web UI** (`127.0.0.1:9910`, Bearer token) plus a stdio **MCP JSON-RPC 2.0 server** for AI agents (`bridge/rest_api.py`, `bridge/mcp_server.py`). |
 | **Torrents & Magnets** | Loopback-only `aria2` RPC daemon with dynamic free port selection, per-run secret, and SHA-256 binary verification (`engine/aria2_engine.py`). |
 | **Integrity & Automation** | Streaming SHA-256 / SHA-1 / MD5 verification, Metalink mirror rotation, safe duplicate handling (preserving `.stale`), Zip-Bomb-guarded archive extraction, time-window scheduling, and post-download power actions. |
 | **Browser Companion** | Manifest V3 Chrome/Edge/Brave extension with media sniffer (`chrome.webRequest`), YouTube quick button, authenticated WebSocket v2 bridge (`ws://127.0.0.1:9898-9909`), and Native Messaging auto-launch (`bridge/`, `browser_extension/`). |

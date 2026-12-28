@@ -75,6 +75,8 @@ class MainWindow(FluentWorkbenchWindow):
         self._clipboard_entries = []
         self._sharepoint_session_lock = threading.Lock()
         self._sharepoint_session_waiters = {}
+        self._drop_basket = None
+        self._remote_api = None
         
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(resource_path("assets/branding/animusvault.ico")))
@@ -151,6 +153,7 @@ class MainWindow(FluentWorkbenchWindow):
             self._on_extension_sharepoint_manifest
         )
         self._bridge.start()
+        self._sync_remote_api()
         self.mgr.signals.queue_finished.connect(self._on_queue_finished)
 
         # Clipboard monitoring is opt-in. Capture only supported links and
@@ -398,6 +401,20 @@ class MainWindow(FluentWorkbenchWindow):
         btn_diag.setObjectName("NavButton")
         btn_diag.clicked.connect(lambda *_: self._open_diagnostics())
         side_lay.addWidget(btn_diag)
+
+        btn_grabber = QPushButton("  LinkGrabber")
+        btn_grabber.setIcon(QIcon(resource_path("assets/icons/download.svg")))
+        btn_grabber.setIconSize(QSize(17, 17))
+        btn_grabber.setObjectName("NavButton")
+        btn_grabber.clicked.connect(lambda *_: self._open_link_grabber())
+        side_lay.addWidget(btn_grabber)
+
+        btn_basket = QPushButton("  Drop Basket")
+        btn_basket.setIcon(QIcon(resource_path("assets/icons/folder.svg")))
+        btn_basket.setIconSize(QSize(17, 17))
+        btn_basket.setObjectName("NavButton")
+        btn_basket.clicked.connect(lambda *_: self._toggle_drop_basket())
+        side_lay.addWidget(btn_basket)
 
         side_lay.addStretch(1)
         banner = QFrame()
@@ -850,17 +867,84 @@ class MainWindow(FluentWorkbenchWindow):
             "status", text="SharePoint session received. Checking recording access…"
         )
 
-    def closeEvent(self, event):
+        if self._remote_api is not None:
+            self._remote_api.stop()
+        if self._drop_basket is not None:
+            self._drop_basket.close()
         self._bridge.stop()
         self._bridge.wait(2000)
         self._persist_speed_history()
         self.mgr.stop_all(wait=True, timeout=3.0)
         super().closeEvent(event)
 
+    def _open_command_palette(self):
+        from ui.dialogs.command_palette import CommandPaletteDialog
+        commands = [
+            ("New Batch Download", "Open multi-URL dialog", self._on_add),
+            ("Smart LinkGrabber", "Extract & filter links from messy text or [001-050] patterns", self._open_link_grabber),
+            ("Toggle Floating Drop Basket", "Show/hide always-on-top drag-and-drop widget", self._toggle_drop_basket),
+            ("Start All Queued", "Resume or start all queued transfers", lambda: self.mgr.start_all(resume_paused_queue=True)),
+            ("Pause All Active", "Pause every running download", self.mgr.pause_all),
+            ("Settings & Power Integrations", "Debrid, Remote Web UI, PO Token, Update yt-dlp", self._on_settings),
+            ("Diagnostics", "Inspect engine & environment health", self._open_diagnostics),
+            ("Help Center", "Usage docs & shortcuts", self._open_help),
+        ]
+        dlg = CommandPaletteDialog(commands, self)
+        if dlg.exec() == QDialog.Accepted:
+            dlg.execute_selected()
+
+    def _open_link_grabber(self, initial_text: str = ""):
+        from ui.dialogs.link_grabber import LinkGrabberDialog
+        dlg = LinkGrabberDialog(initial_text=initial_text, parent=self)
+        if dlg.exec() == QDialog.Accepted and dlg.selected_urls:
+            self._resolve_and_add(dlg.selected_urls, "best")
+            self.status_bar.update_entry("status", text=f"Queued {len(dlg.selected_urls)} link(s) from LinkGrabber.")
+
+    def _toggle_drop_basket(self):
+        if self._drop_basket is None:
+            from ui.components.drop_basket import DropBasketWindow
+            self._drop_basket = DropBasketWindow()
+            self._drop_basket.urls_dropped.connect(self._on_drop_basket_text)
+        if self._drop_basket.isVisible():
+            self._drop_basket.hide()
+        else:
+            self._drop_basket.show()
+            self._drop_basket.raise_()
+
+    def _on_drop_basket_text(self, raw_text: str):
+        from engine.batch_patterns import extract_links_from_text
+        links = [x.url for x in extract_links_from_text(raw_text)]
+        if links:
+            self._resolve_and_add(links, "best")
+            self.status_bar.update_entry("status", text=f"Drop Basket queued {len(links)} link(s).")
+
+    def _sync_remote_api(self):
+        enabled = bool(self.mgr.db.get_setting("remote_api_enabled", False))
+        port = int(self.mgr.db.get_setting("remote_api_port", 9910) or 9910)
+        if not enabled:
+            if self._remote_api is not None:
+                self._remote_api.stop()
+                self._remote_api = None
+            return
+        if self._remote_api is not None and self._remote_api.port == port:
+            return
+        if self._remote_api is not None:
+            self._remote_api.stop()
+        try:
+            from bridge.rest_api import RemoteApiServer
+            token = str(self.mgr.db.get_setting("auth_token", "") or "")
+            if len(token) >= 8:
+                self._remote_api = RemoteApiServer(self.mgr, token, host="127.0.0.1", port=port)
+                self._remote_api.start()
+        except Exception as exc:
+            logger.warning("Could not start Remote API: %s", exc)
+
     def keyPressEvent(self, event):
         """Handle global keyboard shortcuts."""
         from PySide6.QtCore import Qt
-        if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_F:
+        if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_K:
+            self._open_command_palette()
+        elif event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_F:
             self._search_box.setFocus()
             self._search_box.selectAll()
         elif event.key() == Qt.Key_Delete:
@@ -919,6 +1003,7 @@ class MainWindow(FluentWorkbenchWindow):
         )
         d.exec_()
         self._sync_clipboard_monitoring()
+        self._sync_remote_api()
         profile = str(self.mgr.db.get_setting("performance_mode", "custom"))
         index = self._quick_performance.findData(profile)
         self._quick_performance.blockSignals(True)
@@ -1930,7 +2015,15 @@ class MainWindow(FluentWorkbenchWindow):
         raw = self._quick_url_input.text().strip()
         if not raw:
             return
+        from engine.batch_patterns import has_batch_pattern, expand_batch_pattern
         from discovery.input import normalize_input
+        if has_batch_pattern(raw):
+            try:
+                expanded = expand_batch_pattern(raw)
+            except ValueError as exc:
+                self.status_bar.update_entry("status", text=f"Invalid batch pattern: {exc}")
+                return
+            raw = "\n".join(expanded)
         entries = normalize_input(raw)
         if not entries:
             self.status_bar.update_entry("status", text="No valid URL detected in Quick Add bar.")
@@ -2532,6 +2625,8 @@ class MainWindow(FluentWorkbenchWindow):
                 ytdlp_clip_start=selection.get("clip_start"),
                 ytdlp_clip_end=selection.get("clip_end"),
                 ytdlp_exact_cut=bool(selection.get("exact_cut", True)),
+                ytdlp_sponsorblock=bool(selection.get("sponsorblock", False)),
+                ytdlp_whisper_srt=bool(selection.get("whisper_srt", False)),
                 save_dir=save["save_dir"],
                 original_url=result.original_url,
                 extra_headers=req_headers,

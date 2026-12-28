@@ -47,7 +47,7 @@ authentication/        auth package
 assets/                branding/ & icons/
 installer/             ANIMUSVAULT.iss, version_info.txt, launchers/
 scripts/               Developer asset generators (gen_icon.py, gen_svgs.py)
-tests/                 pytest suite (220 tests, including local HTTP and media-tool fixtures)
+tests/                 pytest suite (233 tests, including local HTTP and media-tool fixtures)
 ```
 
 ## One responsibility → one canonical implementation
@@ -133,7 +133,7 @@ signals/contracts; AppShell stays a draft until feature parity.
 
 ## Tests
 
-`tests/` — 220 passing in the latest full run:
+`tests/` — 233 passing in the latest full run:
 - P0 regression: range_validation (6), segments (7), recovery (5), reresolve (5),
   checksum (5), duplicates (6), scheduler (6)
 - input (9), classifier (13), discovery engine (13), strategies (6),

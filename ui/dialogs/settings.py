@@ -496,12 +496,67 @@ class SettingsDialog(QDialog):
 
         upd_row = QHBoxLayout()
         self.ytdlp_update_btn = QPushButton(_tr("Update yt-dlp Now"))
+        self.extras_update_btn = QPushButton(_tr("Update All Extractors"))
+        self.extras_update_btn.setToolTip(_tr("Upgrade yt-dlp, yt-dlp-ejs, gallery-dl, and curl-cffi"))
         self.ytdlp_update_status = QLabel("")
         self.ytdlp_update_status.setStyleSheet("color:#A5A2A3;font-size:11px;")
-        self.ytdlp_update_btn.clicked.connect(self._run_ytdlp_update)
+        self.ytdlp_update_btn.clicked.connect(lambda *_: self._run_ytdlp_update(include_extras=False))
+        self.extras_update_btn.clicked.connect(lambda *_: self._run_ytdlp_update(include_extras=True))
         upd_row.addWidget(self.ytdlp_update_btn)
+        upd_row.addWidget(self.extras_update_btn)
         upd_row.addWidget(self.ytdlp_update_status, 1)
         lay.addLayout(upd_row)
+
+        # --- Power Integrations (Anti-bot, Debrid, Remote Web UI) ---
+        from engine.link_resolver import is_curl_cffi_available
+        from engine.gallery import is_gallery_dl_available
+        from engine.n_m3u8dl import find_n_m3u8dl
+        from engine.whisper_subs import find_whisper_backend
+        from engine.debrid import SUPPORTED_PROVIDERS, load_debrid_token
+
+        caps = [
+            f"curl_cffi: {'OK' if is_curl_cffi_available() else 'missing'}",
+            f"gallery-dl: {'OK' if is_gallery_dl_available() else 'missing'}",
+            f"N_m3u8DL-RE: {'OK' if find_n_m3u8dl() else 'missing'}",
+            f"Whisper: {find_whisper_backend() or 'missing'}",
+        ]
+        caps_lbl = QLabel(_tr("Optional engines: ") + "  ·  ".join(caps))
+        caps_lbl.setStyleSheet("color:#A5A2A3;font-size:11px;")
+        lay.addWidget(caps_lbl)
+
+        pot_row = QHBoxLayout()
+        pot_row.addWidget(QLabel(_tr("YouTube PO Token URL (bgutil):")))
+        self.pot_url_edit = QLineEdit(str(self.mgr.db.get_setting("ytdlp_pot_url", "") or ""))
+        self.pot_url_edit.setPlaceholderText("http://127.0.0.1:4416 (optional)")
+        pot_row.addWidget(self.pot_url_edit, 1)
+        lay.addLayout(pot_row)
+
+        debrid_row = QHBoxLayout()
+        debrid_row.addWidget(QLabel(_tr("Debrid Provider:")))
+        self.debrid_provider_cb = QComboBox()
+        self.debrid_provider_cb.addItem(_tr("Disabled"), "")
+        for prov in SUPPORTED_PROVIDERS:
+            self.debrid_provider_cb.addItem(prov.replace("_", " ").title(), prov)
+        saved_prov = str(self.mgr.db.get_setting("debrid_provider", "") or "")
+        dp_idx = self.debrid_provider_cb.findData(saved_prov)
+        self.debrid_provider_cb.setCurrentIndex(dp_idx if dp_idx >= 0 else 0)
+        debrid_row.addWidget(self.debrid_provider_cb)
+        self.debrid_token_edit = QLineEdit(load_debrid_token(saved_prov) if saved_prov else "")
+        self.debrid_token_edit.setEchoMode(QLineEdit.Password)
+        self.debrid_token_edit.setPlaceholderText(_tr("API token (DPAPI encrypted)"))
+        debrid_row.addWidget(self.debrid_token_edit, 1)
+        lay.addLayout(debrid_row)
+
+        remote_row = QHBoxLayout()
+        self.remote_api_cb = QCheckBox(_tr("Enable local Remote Web UI / REST API (127.0.0.1)"))
+        self.remote_api_cb.setChecked(bool(self.mgr.db.get_setting("remote_api_enabled", False)))
+        remote_row.addWidget(self.remote_api_cb, 1)
+        remote_row.addWidget(QLabel(_tr("Port:")))
+        self.remote_api_port = QSpinBox()
+        self.remote_api_port.setRange(1024, 65535)
+        self.remote_api_port.setValue(int(self.mgr.db.get_setting("remote_api_port", 9910) or 9910))
+        remote_row.addWidget(self.remote_api_port)
+        lay.addLayout(remote_row)
 
         native_row = QHBoxLayout()
         self.native_ext_id = QLineEdit(str(self.mgr.db.get_setting("chrome_extension_id", "") or ""))
@@ -558,16 +613,18 @@ class SettingsDialog(QDialog):
             self.def_seg.setValue(segments)
             self.segmented_cb.setChecked(True)
             
-    def _run_ytdlp_update(self):
+    def _run_ytdlp_update(self, include_extras: bool = False):
         import threading
         from engine.updater import upgrade_ytdlp
         self.ytdlp_update_btn.setEnabled(False)
-        self.ytdlp_update_status.setText(_tr("Updating yt-dlp…"))
+        self.extras_update_btn.setEnabled(False)
+        self.ytdlp_update_status.setText(_tr("Updating extractors…"))
         def _worker():
-            ok, msg = upgrade_ytdlp()
+            ok, msg = upgrade_ytdlp(include_extras=include_extras)
             from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self, lambda: (
                 self.ytdlp_update_btn.setEnabled(True),
+                self.extras_update_btn.setEnabled(True),
                 self.ytdlp_update_status.setText(msg),
             ))
         threading.Thread(target=_worker, daemon=True).start()
@@ -624,6 +681,14 @@ class SettingsDialog(QDialog):
             self.mgr.db.set_setting("archive_passwords", "")
         self.mgr.db.set_setting("defender_scan_enabled", self.defender_scan_cb.isChecked())
         self.mgr.db.set_setting("chrome_extension_id", self.native_ext_id.text().strip())
+        self.mgr.db.set_setting("ytdlp_pot_url", self.pot_url_edit.text().strip())
+        chosen_debrid = self.debrid_provider_cb.currentData() or ""
+        self.mgr.db.set_setting("debrid_provider", chosen_debrid)
+        if chosen_debrid:
+            from engine.debrid import save_debrid_token
+            save_debrid_token(chosen_debrid, self.debrid_token_edit.text().strip())
+        self.mgr.db.set_setting("remote_api_enabled", self.remote_api_cb.isChecked())
+        self.mgr.db.set_setting("remote_api_port", self.remote_api_port.value())
         self.mgr.db.set_setting("global_speed_kb", self.speed_spin.value())
         self.mgr.db.set_setting("language", self.lang_cb.currentText())
         self.mgr.db.set_setting("play_sound", self.sound_cb.isChecked())

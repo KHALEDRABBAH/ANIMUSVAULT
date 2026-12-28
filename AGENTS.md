@@ -32,7 +32,7 @@ These instructions apply to AI coding agents working in this repository. Use the
 5. Before finishing, run:
    - Python AST syntax check across tracked `.py` files
    - `node --check` on `browser_extension/*.js` when JS files change
-   - `python -m pytest tests -q --tb=short` (must stay green — currently 220 tests)
+   - `python -m pytest tests -q --tb=short` (must stay green — currently 233 tests)
    - Dependency boundary check confirming 0 lower-layer → `ui/` imports
 6. Report exact commands run and observed results; never claim unrun checks passed.
 

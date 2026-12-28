@@ -60,6 +60,41 @@ BROWSER_REQUIRED_DOMAINS = [
     "mega.nz",
 ]
 
+def is_curl_cffi_available() -> bool:
+    """Return True when curl_cffi is installed for browser TLS/JA3 impersonation."""
+    try:
+        __import__("curl_cffi")
+        return True
+    except ImportError:
+        return False
+
+
+def create_impersonated_session(impersonate: str = "chrome"):
+    """Return a curl_cffi session with browser TLS fingerprinting if available, else None."""
+    try:
+        from curl_cffi import requests as cffi_requests
+        return cffi_requests.Session(impersonate=impersonate)
+    except Exception:
+        return None
+
+
+def get_ytdlp_runtime_opts(db=None) -> dict:
+    """Return optional yt-dlp anti-bot opts (JS runtime + bgutil PO token provider)."""
+    opts: dict = {}
+    from engine.protocols import find_js_runtime
+    js_exe = find_js_runtime()
+    if js_exe:
+        name = "deno" if "deno" in os.path.basename(js_exe).lower() else "node"
+        opts["js_runtimes"] = {name: {"path": js_exe}}
+    if db is not None:
+        pot_url = str(db.get_setting("ytdlp_pot_url", "") or "").strip()
+        if pot_url.startswith(("http://127.0.0.1", "http://localhost")):
+            opts["extractor_args"] = {
+                "youtubepot-bgutilhttp": {"base_url": [pot_url]},
+            }
+    return opts
+
+
 class LinkResolver:
     def __init__(self, headers: Optional[dict] = None) -> None:
         self._session = cloudscraper.create_scraper()
@@ -144,6 +179,7 @@ class LinkResolver:
             "extract_flat": "in_playlist",
             "skip_download": True,
         }
+        ydl_opts.update(get_ytdlp_runtime_opts())
         if self._media_headers:
             ydl_opts["http_headers"] = self._media_headers
         cookie_header = next(

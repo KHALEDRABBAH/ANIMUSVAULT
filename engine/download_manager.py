@@ -120,6 +120,8 @@ class DownloadManager:
                 ytdlp_clip_start=meta.get('ytdlp_clip_start'),
                 ytdlp_clip_end=meta.get('ytdlp_clip_end'),
                 ytdlp_exact_cut=bool(meta.get('ytdlp_exact_cut', True)),
+                ytdlp_sponsorblock=bool(meta.get('ytdlp_sponsorblock', False)),
+                ytdlp_whisper_srt=bool(meta.get('ytdlp_whisper_srt', False)),
                 deferred=meta.get('deferred', False),
                 allow_insufficient_space=meta.get('allow_insufficient_space', False),
                 cookie_scope_host=meta.get('cookie_scope_host', ''),
@@ -438,6 +440,8 @@ class DownloadManager:
         ytdlp_clip_start: Optional[float] = None,
         ytdlp_clip_end: Optional[float] = None,
         ytdlp_exact_cut: bool = True,
+        ytdlp_sponsorblock: bool = False,
+        ytdlp_whisper_srt: bool = False,
     ) -> str:
         with self._tasks_lock:  # P0: Thread-safe counter
             self._counter += 1
@@ -471,6 +475,8 @@ class DownloadManager:
             ytdlp_clip_start=ytdlp_clip_start,
             ytdlp_clip_end=ytdlp_clip_end,
             ytdlp_exact_cut=ytdlp_exact_cut,
+            ytdlp_sponsorblock=ytdlp_sponsorblock,
+            ytdlp_whisper_srt=ytdlp_whisper_srt,
         )
         with self._tasks_lock:  # C4
             self.tasks[task_id] = task
@@ -495,6 +501,10 @@ class DownloadManager:
             metadata["ytdlp_clip_end"] = task.ytdlp_clip_end
         if task.ytdlp_clip_start is not None or task.ytdlp_clip_end is not None:
             metadata["ytdlp_exact_cut"] = task.ytdlp_exact_cut
+        if task.ytdlp_sponsorblock:
+            metadata["ytdlp_sponsorblock"] = True
+        if task.ytdlp_whisper_srt:
+            metadata["ytdlp_whisper_srt"] = True
         if task.deferred:
             metadata["deferred"] = True
         if task.allow_insufficient_space:
