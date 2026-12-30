@@ -31,9 +31,9 @@ ui/                    UI / UX layer (views, dialogs, widgets, theme, i18n)
   app_helpers.py       Pure GUI shell helpers (resource_path, categories, etc.)
   card_ui.py / diagnostics_ui.py / help_center_ui.py / translations.py
   _shared.py           Shared LiveTranslator instance
-  components/          speed_graph.py, metric_card.py, segment_map.py, drafts
-  dialogs/             settings.py, video_format.py, playlist.py, discovery.py,
-                       transfer_prompts.py, torrent_selection.py
+  components/          speed_graph.py, metric_card.py, segment_map.py, drop_basket.py
+  dialogs/             settings.py (4 tabs), video_format.py, playlist.py, discovery.py,
+                       transfer_prompts.py, torrent_selection.py, command_palette.py, link_grabber.py
 discovery/             content discovery package
   models.py            DiscoveredResource / DiscoveryResult / ResourceKind / Confidence
   classifier.py        MIME-first classification (extensions are lowest trust)
@@ -47,7 +47,7 @@ authentication/        auth package
 assets/                branding/ & icons/
 installer/             ANIMUSVAULT.iss, version_info.txt, launchers/
 scripts/               Developer asset generators (gen_icon.py, gen_svgs.py)
-tests/                 pytest suite (233 tests, including local HTTP and media-tool fixtures)
+tests/                 pytest suite (242 tests, including local HTTP and media-tool fixtures)
 ```
 
 ## One responsibility → one canonical implementation
@@ -133,7 +133,7 @@ signals/contracts; AppShell stays a draft until feature parity.
 
 ## Tests
 
-`tests/` — 233 passing in the latest full run:
+`tests/` — 242 passing in the latest full run:
 - P0 regression: range_validation (6), segments (7), recovery (5), reresolve (5),
   checksum (5), duplicates (6), scheduler (6)
 - input (9), classifier (13), discovery engine (13), strategies (6),

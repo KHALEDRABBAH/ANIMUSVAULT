@@ -167,7 +167,10 @@ class DiscoveryEngine:
     # ------------------------------------------------------------------
     def _run_browser_strategy(self, page_url: str, result: DiscoveryResult) -> None:
         from discovery.browser_strategy import BrowserDiscoveryStrategy
-        strategy = BrowserDiscoveryStrategy(url_validator=self._url_validator)
+        strategy = BrowserDiscoveryStrategy(
+            url_validator=self._url_validator,
+            cookies=self._cookies or None,
+        )
         if not strategy.available():
             result.notes.append("Browser-assisted analysis unavailable (Playwright not installed).")
             return
@@ -199,21 +202,42 @@ class DiscoveryEngine:
             import cloudscraper
             session = cloudscraper.create_scraper()
         try:
-            resp = session.get(url, timeout=(10, 20), stream=True,
-                               cookies=self._cookies or None)
+            current = url
+            resp = None
+            for _hop in range(7):
+                if not self._allowed(current):
+                    logger.warning("[DISCOVERY] Blocked unsafe URL or redirect: %s", redact_url(current))
+                    return "", url, ""
+                resp = session.get(
+                    current, timeout=(10, 20), stream=True,
+                    allow_redirects=False, cookies=self._cookies or None,
+                )
+                status = getattr(resp, "status_code", 200)
+                if status in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("Location") or resp.headers.get("location")
+                    resp.close()
+                    resp = None
+                    if not loc:
+                        return "", url, ""
+                    current = urljoin(current, loc)
+                    continue
+                break
+            if resp is None:
+                return "", url, ""
+            final_url = str(getattr(resp, "url", "") or current)
             if observe_requests:
-                observe_requests(str(resp.url))
+                observe_requests(final_url)
             mime = _normalize_mime(resp.headers.get("content-type", ""))
             if mime and "html" not in mime:
                 resp.close()
-                return "", str(resp.url), mime  # direct file, not a page
+                return "", final_url, mime  # direct file, not a page
             content = b""
             for chunk in resp.iter_content(chunk_size=65536):
                 content += chunk
                 if len(content) > MAX_PAGE_BYTES:
                     break
             resp.close()
-            return content.decode(resp.encoding or "utf-8", "ignore"), str(resp.url), mime
+            return content.decode(resp.encoding or "utf-8", "ignore"), final_url, mime
         except Exception as e:
             logger.info("[DISCOVERY] fetch failed for %s: %s",
                         redact_url(url), redact_text_urls(str(e)))

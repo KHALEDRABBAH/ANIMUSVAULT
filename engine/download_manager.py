@@ -522,7 +522,8 @@ class DownloadManager:
         return task_id
 
     def start_task(self, task_id: str) -> None:
-        task = self.tasks.get(task_id)
+        with self._tasks_lock:
+            task = self.tasks.get(task_id)
         if not task:
             return
         if task.deferred:
@@ -563,7 +564,8 @@ class DownloadManager:
             self.start_all()
 
     def pause_task(self, task_id: str) -> None:
-        task = self.tasks.get(task_id)
+        with self._tasks_lock:
+            task = self.tasks.get(task_id)
         if task:
             task.pause()
 
@@ -590,6 +592,8 @@ class DownloadManager:
             task = self.tasks.get(task_id)
             if task:
                 task.stop()
+                if hasattr(task, "close_session"):
+                    task.close_session()
                 del self.tasks[task_id]
         if task:
             self.db.delete_task(task_id)
@@ -742,7 +746,9 @@ class DownloadManager:
     def stop_all(self, wait: bool = False, timeout: float = 3.0) -> None:
         self._queue_stop.set()
         self._queue_wakeup.set()
-        for t in self.tasks.values():
+        with self._tasks_lock:
+            tasks = list(self.tasks.values())
+        for t in tasks:
             if t.state in (TaskState.DOWNLOADING, TaskState.PAUSED, TaskState.QUEUED, TaskState.EXTRACTING,
                            TaskState.RESOLVING, TaskState.PREPARING, TaskState.RETRYING,
                            TaskState.VERIFYING, TaskState.REFRESHING):
@@ -756,14 +762,20 @@ class DownloadManager:
                 time.sleep(0.1)
 
     def get_active_count(self) -> int:
-        return sum(1 for t in self.tasks.values() if t.state in (TaskState.DOWNLOADING, TaskState.EXTRACTING, TaskState.RESOLVING, TaskState.PREPARING, TaskState.RETRYING, TaskState.VERIFYING, TaskState.REFRESHING))
+        with self._tasks_lock:
+            tasks = list(self.tasks.values())
+        return sum(1 for t in tasks if t.state in (TaskState.DOWNLOADING, TaskState.EXTRACTING, TaskState.RESOLVING, TaskState.PREPARING, TaskState.RETRYING, TaskState.VERIFYING, TaskState.REFRESHING))
 
     def get_total_speed(self) -> float:
-        return sum(t.speed for t in self.tasks.values() if t.state == TaskState.DOWNLOADING)
+        with self._tasks_lock:
+            tasks = list(self.tasks.values())
+        return sum(t.speed for t in tasks if t.state == TaskState.DOWNLOADING)
 
     def get_overall_progress(self) -> tuple[int, int]:
-        total = sum(t.total_size for t in self.tasks.values())
-        downloaded = sum(t.downloaded for t in self.tasks.values())
+        with self._tasks_lock:
+            tasks = list(self.tasks.values())
+        total = sum(t.total_size for t in tasks)
+        downloaded = sum(t.downloaded for t in tasks)
         return downloaded, total
 
 

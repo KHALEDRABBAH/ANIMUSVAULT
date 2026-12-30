@@ -110,26 +110,59 @@ class LinkResolver:
     def resolve(self, url: str) -> ResolvedLink:
         """Attempt to resolve the URL and determine the best download strategy."""
         original_url = url
-        
-        # Check for torrents
-        if url.startswith("magnet:"):
+
+        # 0) Classify protocol (magnets, torrents, FTP/SFTP/WebDAV)
+        from engine.protocols import classify_transfer_protocol
+        proto = classify_transfer_protocol(url)
+        if proto == "magnet":
             logger.info("[RESOLVER] Magnet link detected: %s", redact_url(url))
             return ResolvedLink(url, url, filename="Magnet Download", engine="aria2")
-            
+
         if url.lower().endswith(".torrent"):
             filename = os.path.basename(url[8:] if url.startswith("file:///") else url)
             logger.info("[RESOLVER] Torrent file detected: %s", filename)
             return ResolvedLink(url, url, filename=filename, engine="aria2")
+
+        if proto in ("ftp", "ftps"):
+            return ResolvedLink(url, url, filename=self._guess_filename(url), engine="aria2")
+
+        # 0b) User-installed custom extractor plugins
+        plugin_res = self._try_plugins(url)
+        if plugin_res:
+            return plugin_res
 
         # 1) Dedicated cloud storage & file-host handlers (Drive, Dropbox, OneDrive, etc.)
         result = self._try_site_handlers(url)
         if result:
             return result
 
+        # 1b) Optional N_m3u8DL-RE fast path for raw HLS/DASH manifests
+        from engine.n_m3u8dl import find_n_m3u8dl, is_stream_manifest
+        if is_stream_manifest(url) and find_n_m3u8dl():
+            return ResolvedLink(
+                original_url=url, direct_url=url,
+                filename=self._guess_filename(url) or "stream.mp4",
+                engine="n_m3u8dl",
+            )
+
         # 2) Check if yt-dlp supports it (YouTube, Facebook, Instagram, TikTok, X, HLS/DASH, 1800+ sites)
         yt_res = self._try_ytdlp(url)
         if yt_res:
             return yt_res
+
+        # 2b) Optional gallery-dl adapter for image galleries & albums
+        from engine.gallery import is_gallery_dl_available, is_likely_gallery_url
+        if is_likely_gallery_url(url) and is_gallery_dl_available():
+            return ResolvedLink(
+                original_url=url, direct_url=url,
+                filename=self._guess_filename(url) or "gallery",
+                engine="gallery-dl",
+            )
+
+        # 2c) Optional user-configured Debrid unrestrictor for hosters
+        debrid_res = self._try_debrid(url)
+        if debrid_res:
+            return debrid_res
 
         result = self._try_direct(url)
         if result:
@@ -152,13 +185,66 @@ class LinkResolver:
             engine="playwright-fallback", needs_browser=True,
         )
 
+    def _try_plugins(self, url: str) -> Optional[ResolvedLink]:
+        try:
+            from engine.downloader import _validate_url
+            from engine.plugins import load_plugins_from_dir, match_plugin
+            plugins = load_plugins_from_dir()
+            plugin = match_plugin(url, plugins)
+            if plugin is None:
+                return None
+            out = plugin.resolve(url, self._media_headers or None)
+            if isinstance(out, dict) and out.get("direct_url") and _validate_url(str(out["direct_url"])):
+                direct = str(out["direct_url"])
+                return ResolvedLink(
+                    original_url=url,
+                    direct_url=direct,
+                    filename=str(out.get("filename") or self._guess_filename(direct)),
+                    size=int(out.get("size") or 0),
+                    engine=str(out.get("engine") or "requests"),
+                )
+        except Exception as exc:
+            logger.debug("[RESOLVER] Plugin failed for %s: %s", redact_url(url), redact_text_urls(str(exc)))
+        return None
+
+    def _try_debrid(self, url: str) -> Optional[ResolvedLink]:
+        try:
+            from engine.database import DatabaseManager
+            from engine.debrid import DebridClient, load_debrid_token
+            from engine.downloader import _validate_url
+            provider = str(DatabaseManager().get_setting("debrid_provider", "") or "").strip()
+            if not provider:
+                return None
+            token = load_debrid_token(provider)
+            if not token:
+                return None
+            res = DebridClient(provider, token).unrestrict_link(url)
+            if res and res.download_url and _validate_url(res.download_url):
+                return ResolvedLink(
+                    original_url=url,
+                    direct_url=res.download_url,
+                    filename=res.filename or self._guess_filename(res.download_url),
+                    size=res.filesize,
+                    engine="requests",
+                )
+        except Exception as exc:
+            logger.debug("[RESOLVER] Debrid skipped for %s: %s", redact_url(url), redact_text_urls(str(exc)))
+        return None
+
     def _try_ytdlp(self, url: str) -> Optional[ResolvedLink]:
         original_spotify_url = None
         if "spotify.com/track/" in url:
             try:
                 logger.info("[RESOLVER] Intercepting Spotify track URL: %s", redact_url(url))
-                resp = requests.get(url, headers={'User-Agent': 'facebookexternalhit/1.1'}, timeout=10)
-                soup = BeautifulSoup(resp.text, "html.parser")
+                resp = self._safe_request(
+                    "GET", url,
+                    headers={"User-Agent": "facebookexternalhit/1.1"},
+                    timeout=10,
+                )
+                try:
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                finally:
+                    resp.close()
                 title = soup.title.text if soup.title else ""
                 if title:
                     clean_title = title.split("| Spotify")[0].strip()
@@ -339,7 +425,10 @@ class LinkResolver:
     def _safe_request(self, method: str, url: str, *, stream: bool = False,
                       timeout: int = 12, max_redirects: int = 6,
                       headers: Optional[dict] = None):
-        """Follow redirects manually while validating every hop with _validate_url (SSRF guard)."""
+        """Follow redirects manually while validating every hop with _validate_url (SSRF guard).
+
+        Falls back to curl_cffi browser TLS impersonation once on HTTP 403 when installed.
+        """
         from engine.downloader import _validate_url
         current = url
         for _ in range(max_redirects + 1):
@@ -349,6 +438,17 @@ class LinkResolver:
                 method, current, allow_redirects=False, stream=stream,
                 timeout=timeout, headers=headers,
             )
+            if resp.status_code == 403 and is_curl_cffi_available():
+                cffi_sess = create_impersonated_session("chrome")
+                if cffi_sess is not None:
+                    try:
+                        resp.close()
+                        resp = cffi_sess.request(
+                            method, current, allow_redirects=False,
+                            timeout=timeout, headers=headers or self._media_headers or SESSION_HEADERS,
+                        )
+                    except Exception:
+                        pass
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location")
                 resp.close()

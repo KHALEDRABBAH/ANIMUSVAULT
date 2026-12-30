@@ -564,6 +564,15 @@ class DownloadTask:
                           TaskState.VERIFYING, TaskState.REFRESHING):
             self.set_state(TaskState.STOPPED)
 
+    def close_session(self) -> None:
+        """Release underlying HTTP connection pool resources safely."""
+        sess = getattr(self, "_session", None)
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
     def _run(self) -> None:
         if self._stop_event.is_set():
             return
@@ -572,6 +581,12 @@ class DownloadTask:
             return
         elif self.engine == "aria2":
             self._run_aria2()
+            return
+        elif self.engine == "n_m3u8dl":
+            self._run_n_m3u8dl()
+            return
+        elif self.engine == "gallery-dl":
+            self._run_gallery_dl()
             return
 
         # Ensure we always have a proper User-Agent
@@ -654,16 +669,17 @@ class DownloadTask:
                     logger.info("[TASK-%s] 403 workaround retry %d/%d in %.1fs", self.task_id, self._retries, self.max_retries, delay)
                     self._stop_event.wait(delay)  # Cancellable sleep
                 elif status == 308:
-                    # 308 Permanent Redirect — follow the Location header
+                    # 308 Permanent Redirect — resolve & validate before following
+                    from urllib.parse import urljoin
                     location = getattr(exc.response, 'headers', {}).get('Location', '')
-                    if location:
+                    next_url = urljoin(self.url, location) if location else ""
+                    if next_url and _validate_url(next_url):
                         logger.info("[TASK-%s] Following 308 redirect to %s",
-                                    self.task_id, redact_url(location))
-                        self.url = location
+                                    self.task_id, redact_url(next_url))
+                        self.url = next_url
                         continue
-                    else:
-                        self._fail(f"HTTP 308 with no Location header")
-                        return
+                    self._fail("HTTP 308 redirect was missing or rejected by SSRF guard.")
+                    return
                 elif status == 400:
                     self._retries += 1
                     if self._retries > self.max_retries:
@@ -1603,6 +1619,12 @@ class DownloadTask:
                 if state == "complete":
                     self._aria2_speed_bps = 0.0
                     self.set_state(TaskState.COMPLETE)
+                    self.db.update_task_progress(self.task_id, self.total_size or self.downloaded, self.total_size or self.downloaded)
+                    self.db.update_task_completed(self.task_id)
+                    try:
+                        self.db.add_history(self.task_id, self.filename, self.total_size or self.downloaded, self.filepath)
+                    except ValueError:
+                        pass
                     self.signals.completed.emit(self.task_id)
                     return
                 elif state == "error":
@@ -1620,6 +1642,72 @@ class DownloadTask:
         except Exception as e:
             self._fail(f"Aria2 engine error: {e}")
             
+    def _run_n_m3u8dl(self) -> None:
+        """Run optional N_m3u8DL-RE sidecar for HLS/DASH streams, falling back to yt-dlp."""
+        from engine.n_m3u8dl import build_n_m3u8dl_command, find_n_m3u8dl
+        from engine.video_formats import find_ffmpeg
+        import subprocess
+        import sys
+
+        exe = find_n_m3u8dl()
+        if not exe:
+            self._run_ytdlp()
+            return
+        if not _validate_url(self.url):
+            self._fail("Stream URL rejected by SSRF guard.")
+            return
+        self.set_state(TaskState.DOWNLOADING)
+        stem = os.path.splitext(self.filename or "stream")[0] or "stream"
+        cmd = build_n_m3u8dl_command(
+            exe, self.url, self.save_dir, stem,
+            headers=self.extra_headers,
+            threads=self.num_segments,
+            ffmpeg_path=find_ffmpeg(),
+        )
+        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, creationflags=creationflags)
+            if self._stop_event.is_set():
+                return
+            if res.returncode != 0:
+                logger.warning("[TASK-%s] N_m3u8DL-RE failed (code %d), falling back to yt-dlp", self.task_id, res.returncode)
+                self._run_ytdlp()
+                return
+            for ext in (".mp4", ".mkv", ".ts", ".m4a"):
+                cand = os.path.join(self.save_dir, stem + ext)
+                if os.path.isfile(cand):
+                    self.filename = os.path.basename(cand)
+                    self.total_size = os.path.getsize(cand)
+                    self.downloaded = self.total_size
+                    self.signals.filename_resolved.emit(self.task_id, self.filename)
+                    break
+            self._complete()
+        except Exception as exc:
+            logger.warning("[TASK-%s] N_m3u8DL-RE error (%s), falling back to yt-dlp", self.task_id, exc)
+            self._run_ytdlp()
+
+    def _run_gallery_dl(self) -> None:
+        """Download image galleries/albums via optional gallery-dl."""
+        from engine.gallery import download_gallery
+        if not _validate_url(self.url):
+            self._fail("Gallery URL rejected by SSRF guard.")
+            return
+        self.set_state(TaskState.DOWNLOADING)
+        cookie_hdr = next(
+            (v for k, v in (self.extra_headers or {}).items() if k.lower() == "cookie"),
+            "",
+        )
+        ok, msg = download_gallery(self.url, self.save_dir, cookie_header=cookie_hdr)
+        if self._stop_event.is_set():
+            return
+        if not ok:
+            self._fail(msg)
+            return
+        self.set_state(TaskState.COMPLETE)
+        self.db.update_task_completed(self.task_id)
+        self.db.add_history(self.task_id, self.filename, 0, self.save_dir)
+        self.signals.completed.emit(self.task_id)
+
     def _run_ytdlp(self) -> None:
         if self._stop_event.is_set():
             return
@@ -1706,6 +1794,7 @@ class DownloadTask:
         needs_ffmpeg_post = (
             bool(self.ytdlp_audio_format)
             or bool(self.ytdlp_embed_metadata)
+            or bool(self.ytdlp_sponsorblock)
             or has_clip_range
         )
         if ("+" in selected_format or needs_ffmpeg_post) and not has_ffmpeg:
@@ -1793,6 +1882,7 @@ class DownloadTask:
             ydl_opts["concurrent_fragment_downloads"] = 4
 
         from authentication.browser_session import temp_netscape_cookiefile
+        final_path: Optional[str] = None
         try:
             with temp_netscape_cookiefile(cookie_header, target_ytdlp_url) as cookie_path:
                 if cookie_path:
@@ -1800,8 +1890,6 @@ class DownloadTask:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     info = ydl.extract_info(target_ytdlp_url, download=True)
                     if info:
-                        final_path = None
-                    
                         # Strategy 0: Use info_dict filepath (works when file already exists)
                         if info.get('filepath') and os.path.exists(info['filepath']):
                             final_path = info['filepath']
@@ -1943,10 +2031,20 @@ class DownloadTask:
         self.db.update_task_progress(self.task_id, self.total_size, self.total_size)
         self.db.update_task_completed(self.task_id)  # P1: Set completed_at timestamp
         self.db.add_history(self.task_id, self.filename, self.total_size, self.filepath)
+        # Non-destructive SHA-256 content-duplicate detection
+        try:
+            from engine.protocols import find_duplicate_by_hash
+            dup = find_duplicate_by_hash(fp, self.save_dir)
+            if dup:
+                logger.info("[TASK-%s] Content matches existing file: %s", self.task_id, os.path.basename(dup))
+                self.db.update_task_metadata(self.task_id, {"duplicate_of": os.path.basename(dup)})
+        except Exception:
+            pass
         # H6: Flag if this is a dangerous file extension
         _, ext = os.path.splitext(self.filename)
         if ext.lower() in DANGEROUS_EXTENSIONS:
             logger.warning("[TASK-%s] ⚠ Potentially dangerous file type: %s", self.task_id, ext)
+        self.close_session()
         self.signals.completed.emit(self.task_id)
 
     # ------------------------------------------------------------------

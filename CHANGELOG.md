@@ -13,6 +13,12 @@ All notable changes to **ANIMUSVAULT** (`Assaclimi Downloader`) are recorded her
 - Added automated architecture dependency-boundary verification to `.github/workflows/ci.yml` (`e697dfa`).
 
 ### Security & Reliability
+- Added `fastapi`, `uvicorn`, and `httpx` to `requirements.txt` so CI and fresh installs include Remote API & test dependencies.
+- Eliminated DOM XSS (`innerHTML`) in `bridge/rest_api.py` Mobile Web UI by rendering task rows with safe DOM APIs (`textContent` + `encodeURIComponent`).
+- Closed remaining SSRF/redirect gaps in `discovery/engine.py:_fetch`, `discovery/browser_strategy.py`, `engine/site_handlers.py`, `engine/link_resolver.py` (Spotify), and `engine/downloader.py` (HTTP 308).
+- Fixed `UnboundLocalError` on `final_path` in `_run_ytdlp` when Whisper is enabled, added `ytdlp_sponsorblock` to FFmpeg guard, fixed `Aria2Engine` startup readiness loop and added 60s streaming timeout on `aria2c.exe` fetch, persisted DB/history records on `aria2` task completion, guarded `DownloadManager.tasks` iteration with `_tasks_lock`, made `DatabaseManager.update_task_metadata` atomic under `_lock`, and closed `DownloadTask._session` on completion/removal.
+- Wired all power modules into live execution paths (`Debrid`, `N_m3u8DL-RE`, `gallery-dl`, `Plugins`, `RSS/Atom` polling in `Scheduler` + Settings UI, `curl_cffi` 403 fallback, and non-destructive SHA-256 content-duplicate tagging).
+- Refactored `SettingsDialog` into 4 organized tabs and removed 6 unused legacy UI draft files.
 - Hardened `engine/downloader.py:_validate_url` to block IPv4-mapped, unspecified, and multicast addresses; enforced `allow_redirects=False` across engine, resolver, discovery, site handlers, and UI probe requests (`e89eeaf`).
 - Switched `engine/aria2_engine.py` to dynamic loopback ports and writable AppData `bin/` fallback (`e89eeaf`).
 - Added DPAPI-encrypted archive password storage, `.corrupt.<ts>` store backups, Zip-Bomb extraction limits, persisted schedule pause state, and SharePoint `/:v:/` unique filenames (`2331bd4`).

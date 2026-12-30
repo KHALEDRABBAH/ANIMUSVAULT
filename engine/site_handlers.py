@@ -26,6 +26,36 @@ SESSION_HEADERS = {
 }
 
 
+def _safe_session_request(session: requests.Session, method: str, url: str,
+                          *, headers=None, timeout: int = 15, stream: bool = False,
+                          max_redirects: int = 6):
+    """Perform an SSRF-guarded HTTP request with manual redirect validation."""
+    from engine.downloader import _validate_url
+    current = url
+    req_fn = session.post if method.upper() == "POST" else session.get
+    for _ in range(max_redirects + 1):
+        if not _validate_url(current):
+            raise ValueError("Blocked unsafe URL or redirect in site handler.")
+        resp = req_fn(
+            current,
+            headers=headers or SESSION_HEADERS,
+            allow_redirects=False,
+            stream=stream,
+            timeout=timeout,
+        )
+        status = getattr(resp, "status_code", 200)
+        if status in (301, 302, 303, 307, 308):
+            location = resp.headers.get("Location") or resp.headers.get("location")
+            resp.close()
+            if not location:
+                return None
+            current = urljoin(current, location)
+            req_fn = session.get if status in (301, 302, 303) else req_fn
+            continue
+        return resp
+    raise ValueError("Too many redirects in site handler.")
+
+
 class BaseSiteHandler:
     domains: List[str] = []
 
@@ -238,12 +268,19 @@ class MediafireHandler(BaseSiteHandler):
     domains = ["mediafire.com"]
 
     def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        from engine.downloader import _validate_url
         try:
-            resp = session.get(url, headers=SESSION_HEADERS, timeout=15)
-            soup = BeautifulSoup(resp.text, "html.parser")
-            btn = soup.select_one("a#downloadButton, a.input.popsok")
-            if btn and btn.get("href"):
-                return btn["href"]
+            resp = _safe_session_request(session, "GET", url, timeout=15)
+            if resp is None:
+                return None
+            try:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                btn = soup.select_one("a#downloadButton, a.input.popsok")
+                if btn and btn.get("href"):
+                    target = urljoin(str(getattr(resp, "url", "") or url), str(btn["href"]))
+                    return target if _validate_url(target) else None
+            finally:
+                resp.close()
         except Exception as e:
             logger.warning("[MEDIAFIRE] %s", redact_text_urls(str(e)))
         return None
@@ -263,27 +300,44 @@ class GofileHandler(BaseSiteHandler):
     domains = ["gofile.io"]
 
     def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        from engine.downloader import _validate_url
         match = re.search(r"/d/([a-zA-Z0-9]+)", url)
         if not match:
             return None
         content_id = match.group(1)
         try:
             # Gofile v2 API creates guest accounts via POST; fall back to GET if needed.
-            token_resp = session.post("https://api.gofile.io/accounts", headers=SESSION_HEADERS, timeout=10)
-            token = (token_resp.json().get("data") or {}).get("token", "")
+            token_resp = _safe_session_request(session, "POST", "https://api.gofile.io/accounts", timeout=10)
+            token = ""
+            if token_resp is not None:
+                try:
+                    token = (token_resp.json().get("data") or {}).get("token", "")
+                finally:
+                    token_resp.close()
             if not token:
-                token_resp = session.get("https://api.gofile.io/accounts", headers=SESSION_HEADERS, timeout=10)
-                token = (token_resp.json().get("data") or {}).get("token", "")
-            api = session.get(
+                token_resp = _safe_session_request(session, "GET", "https://api.gofile.io/accounts", timeout=10)
+                if token_resp is not None:
+                    try:
+                        token = (token_resp.json().get("data") or {}).get("token", "")
+                    finally:
+                        token_resp.close()
+            api = _safe_session_request(
+                session, "GET",
                 f"https://api.gofile.io/contents/{content_id}?wt=4fd6sg89d7s6",
                 headers={"Authorization": f"Bearer {token}", **SESSION_HEADERS},
                 timeout=15,
             )
-            data = api.json().get("data", {})
+            if api is None:
+                return None
+            try:
+                data = api.json().get("data", {})
+            finally:
+                api.close()
             children = data.get("children", {})
             if children:
                 first = list(children.values())[0]
-                return first.get("link")
+                link = first.get("link")
+                return link if (link and _validate_url(link)) else None
         except Exception as e:
             logger.warning("[GOFILE] %s", redact_text_urls(str(e)))
         return None
@@ -293,12 +347,19 @@ class SendspaceHandler(BaseSiteHandler):
     domains = ["sendspace.com"]
 
     def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        from engine.downloader import _validate_url
         try:
-            resp = session.get(url, headers=SESSION_HEADERS, timeout=15)
-            soup = BeautifulSoup(resp.text, "html.parser")
-            link = soup.select_one("a#download_button")
-            if link and link.get("href"):
-                return link["href"]
+            resp = _safe_session_request(session, "GET", url, timeout=15)
+            if resp is None:
+                return None
+            try:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                link = soup.select_one("a#download_button")
+                if link and link.get("href"):
+                    target = urljoin(str(getattr(resp, "url", "") or url), str(link["href"]))
+                    return target if _validate_url(target) else None
+            finally:
+                resp.close()
         except Exception as e:
             logger.warning("[SENDSPACE] %s", redact_text_urls(str(e)))
         return None
@@ -308,12 +369,19 @@ class FileDitchHandler(BaseSiteHandler):
     domains = ["fileditch.com"]
 
     def extract(self, url: str, session: requests.Session) -> Optional[str]:
+        from engine.downloader import _validate_url
         try:
-            resp = session.get(url, headers=SESSION_HEADERS, timeout=15)
-            soup = BeautifulSoup(resp.text, "html.parser")
-            link = soup.select_one("a.btn-primary[href]")
-            if link:
-                return link["href"]
+            resp = _safe_session_request(session, "GET", url, timeout=15)
+            if resp is None:
+                return None
+            try:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                link = soup.select_one("a.btn-primary[href]")
+                if link:
+                    target = urljoin(str(getattr(resp, "url", "") or url), str(link["href"]))
+                    return target if _validate_url(target) else None
+            finally:
+                resp.close()
         except Exception as e:
             logger.warning("[FILEDITCH] %s", redact_text_urls(str(e)))
         return None

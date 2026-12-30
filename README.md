@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-41CD52?logo=qt&logoColor=white" alt="PySide6 Fluent UI" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Manifest V3 extension" />
-    <img src="https://img.shields.io/badge/Tests-233%20passed-2ea44f" alt="233 pytest tests passed" />
+    <img src="https://img.shields.io/badge/Tests-242%20passed-2ea44f" alt="242 pytest tests passed" />
   </p>
 
   <p>
@@ -159,7 +159,7 @@ pyside6_fluent_ui/      Bundled Fluent 2 design token and theme library
 assets/                 Branding emblem, app icon, QSS, and SVG icons
 installer/              Inno Setup script, version_info.txt, legacy launchers
 scripts/                Developer asset generator scripts
-tests/                  220 automated pytest tests (isolated local fixtures)
+tests/                  242 automated pytest tests (isolated local fixtures)
 docs/                   Architecture, audit, security, user/developer guides, diagrams
 ```
 

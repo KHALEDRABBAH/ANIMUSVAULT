@@ -288,21 +288,22 @@ class DatabaseManager:
         self.execute_write("UPDATE tasks SET resolved_url = ? WHERE id = ?", (resolved_url, task_id))
 
     def update_task_metadata(self, task_id: str, updates: dict) -> None:
-        """Merge keys into a task's metadata_json without clobbering other keys."""
-        rows = self.execute_read("SELECT metadata_json FROM tasks WHERE id = ?", (task_id,))
-        meta = {}
-        if rows and rows[0][0]:
-            try:
-                meta = json.loads(rows[0][0])
-            except (json.JSONDecodeError, ValueError, TypeError):
-                meta = {}
-        if not isinstance(meta, dict):
+        """Atomically merge keys into a task's metadata_json without lost updates."""
+        with self._lock:
+            rows = self.execute_read("SELECT metadata_json FROM tasks WHERE id = ?", (task_id,))
             meta = {}
-        meta.update(updates)
-        self.execute_write(
-            "UPDATE tasks SET metadata_json = ? WHERE id = ?",
-            (json.dumps(meta), task_id),
-        )
+            if rows and rows[0][0]:
+                try:
+                    meta = json.loads(rows[0][0])
+                except (json.JSONDecodeError, ValueError, TypeError):
+                    meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta.update(updates)
+            self.execute_write(
+                "UPDATE tasks SET metadata_json = ? WHERE id = ?",
+                (json.dumps(meta), task_id),
+            )
 
     # Integrity records (P0-E)
     def record_integrity(self, task_id: str, algo: str, expected: str, actual: str, status: str) -> None:

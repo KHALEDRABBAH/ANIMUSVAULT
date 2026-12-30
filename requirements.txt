@@ -8,6 +8,15 @@ yt-dlp
 yt-dlp-ejs
 imageio-ffmpeg
 psutil
+fastapi
+uvicorn
+httpx
+
+# Optional acceleration & AI extras (install when desired):
+# curl-cffi
+# gallery-dl
+# faster-whisper
+# paramiko
 
 # Dev/test only (not needed at runtime)
 # pytest

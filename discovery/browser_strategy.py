@@ -69,9 +69,10 @@ class BrowserDiscoveryStrategy:
     name = "browser"
 
     def __init__(self, url_validator: Optional[Callable[[str], bool]] = None,
-                 stop_event=None):
+                 stop_event=None, cookies: Optional[dict] = None):
         self._url_validator = url_validator
         self._stop_event = stop_event
+        self._cookies = cookies or {}
 
     def available(self) -> bool:
         try:
@@ -82,6 +83,9 @@ class BrowserDiscoveryStrategy:
 
     def discover(self, page_url: str) -> tuple:
         """Returns (resources: List[DiscoveredResource], html: str, ok: bool)."""
+        if not self._allowed(page_url):
+            logger.warning("[BROWSER-DISCOVERY] Blocked unsafe target URL.")
+            return [], "", False
         resources: List[DiscoveredResource] = []
         html = ""
         try:
@@ -95,14 +99,25 @@ class BrowserDiscoveryStrategy:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(
                     headless=True,
-                    args=["--disable-blink-features=AutomationControlled",
-                          "--no-sandbox"],
+                    args=["--disable-blink-features=AutomationControlled"],
                 )
                 context = browser.new_context(
                     user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                                 "Chrome/120.0.0.0 Safari/537.36"),
                 )
+                if self._cookies:
+                    parsed_host = (urlsplit(page_url).hostname or "").lower().rstrip(".")
+                    if parsed_host:
+                        pw_cookies = [
+                            {"name": str(k), "value": str(v), "domain": parsed_host, "path": "/"}
+                            for k, v in self._cookies.items() if k
+                        ]
+                        if pw_cookies:
+                            try:
+                                context.add_cookies(pw_cookies)
+                            except Exception:
+                                pass
                 context.add_init_script(_STEALTH_JS)
                 page = context.new_page()
                 page.on("response", observation.on_response)

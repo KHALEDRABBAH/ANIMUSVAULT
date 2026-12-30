@@ -49,6 +49,8 @@ class Scheduler(threading.Thread):
         self.bw_enabled = False
         self.bw_rules: List[dict] = []
         self._last_applied_bps: Optional[int] = None
+        self._last_feed_poll: float = 0.0
+        self._feed_poll_interval: float = 900.0  # 15 minutes
 
         self._load_config()
 
@@ -182,12 +184,76 @@ class Scheduler(threading.Thread):
         self._paused_by_schedule.clear()
         self.manager.db.set_setting("scheduler_paused_tasks", [])
 
+    def poll_feeds_once(self) -> int:
+        """Fetch enabled RSS/Atom subscriptions safely and queue new items."""
+        from urllib.parse import urljoin
+        import requests
+        from engine.downloader import _validate_url
+        from engine.feeds import FeedStore, parse_feed_entries
+
+        store = FeedStore(self.manager.db)
+        subs = store.load()
+        if not subs:
+            return 0
+        queued = 0
+        changed = False
+        for sub in subs:
+            if not sub.enabled or not _validate_url(sub.url):
+                continue
+            try:
+                cur = sub.url
+                resp = None
+                for _ in range(5):
+                    if not _validate_url(cur):
+                        resp = None
+                        break
+                    resp = requests.get(cur, allow_redirects=False, timeout=15)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("Location")
+                        resp.close()
+                        resp = None
+                        if not loc:
+                            break
+                        cur = urljoin(cur, loc)
+                        continue
+                    break
+                if resp is None:
+                    continue
+                try:
+                    if resp.status_code != 200:
+                        continue
+                    xml_bytes = resp.content[:2 * 1024 * 1024]
+                finally:
+                    resp.close()
+                entries = parse_feed_entries(xml_bytes, title_regex=sub.title_regex)
+                fresh = store.filter_new_items(sub, entries)
+                if fresh:
+                    changed = True
+                for item in fresh:
+                    if not _validate_url(item.url):
+                        continue
+                    eng = "aria2" if (item.url.startswith("magnet:") or item.url.lower().endswith(".torrent")) else "requests"
+                    tid = self.manager.add_task(item.url, filename=None, engine=eng)
+                    self.manager.start_task(tid)
+                    queued += 1
+            except Exception as exc:
+                logger.warning("[SCHEDULER] RSS feed poll failed for %s: %s", sub.name or sub.url, exc)
+        if changed:
+            store.save(subs)
+        return queued
+
     def run(self):
         logger.info("[SCHEDULER] Background thread started.")
         while not self._stop_event.is_set():
             try:
                 # P0-G: enforce the effective bandwidth limit
                 self.apply_bandwidth()
+
+                # Periodic RSS / Atom feed polling
+                now_mono = time.monotonic()
+                if now_mono - self._last_feed_poll >= self._feed_poll_interval:
+                    self._last_feed_poll = now_mono
+                    self.poll_feeds_once()
 
                 if self.enabled:
                     in_window = self._is_in_active_window()

@@ -86,19 +86,31 @@ class Aria2Engine:
         zip_path = os.path.join(BIN_DIR, "aria2.zip")
         
         try:
-            urllib.request.urlretrieve(ARIA2_URL, zip_path)
-            
+            req = urllib.request.Request(
+                ARIA2_URL, headers={"User-Agent": "ANIMUSVAULT/1.3"}
+            )
+            hasher = hashlib.sha256()
+            with urllib.request.urlopen(req, timeout=60) as resp, open(zip_path, "wb") as out:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    hasher.update(chunk)
+                    out.write(chunk)
+
             # P0: Verify binary hash against MITM
-            with open(zip_path, 'rb') as f:
-                file_hash = hashlib.sha256(f.read()).hexdigest()
-            if file_hash != EXPECTED_HASH:
+            if hasher.hexdigest() != EXPECTED_HASH:
                 raise ValueError("Hash mismatch! Aria2 download might be compromised.")
-                
+
             with zipfile.ZipFile(zip_path, 'r') as zip_ref:
                 for file in zip_ref.namelist():
                     if file.endswith('aria2c.exe'):
                         with zip_ref.open(file) as zf, open(ARIA2_EXE, 'wb') as f:
-                            f.write(zf.read())
+                            while True:
+                                buf = zf.read(256 * 1024)
+                                if not buf:
+                                    break
+                                f.write(buf)
                         break
             os.remove(zip_path)
             logger.info("[ARIA2] Successfully downloaded aria2c.exe")
@@ -132,13 +144,14 @@ class Aria2Engine:
         self.process = subprocess.Popen(cmd, creationflags=creationflags)
         logger.info("[ARIA2] Daemon started")
         
-        # Wait for RPC to be ready
-        for _ in range(10):
-            try:
-                self.get_version()
+        # Wait for RPC to actually respond with a version dict (not None)
+        for _ in range(15):
+            if self.process.poll() is not None:
+                logger.error("[ARIA2] Daemon exited prematurely with code %s", self.process.returncode)
                 break
-            except Exception:
-                time.sleep(0.5)
+            if self.get_version():
+                break
+            time.sleep(0.3)
 
     def _call(self, method, *args):
         import urllib.request

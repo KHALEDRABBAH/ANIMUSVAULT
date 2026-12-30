@@ -62,18 +62,44 @@ tokEl.value = localStorage.getItem('av_token') || '';
 tokEl.addEventListener('change', () => localStorage.setItem('av_token', tokEl.value));
 const hdr = () => ({ 'Authorization': 'Bearer ' + tokEl.value.trim(), 'Content-Type': 'application/json' });
 async function refresh() {
+  const listEl = document.getElementById('list');
   const r = await fetch('/api/tasks', { headers: hdr() });
-  if (!r.ok) { document.getElementById('list').textContent = 'Auth error (' + r.status + ')'; return; }
+  if (!r.ok) { listEl.textContent = 'Auth error (' + r.status + ')'; return; }
   const data = await r.json();
   document.getElementById('stat').textContent = data.active + ' active · ' + data.tasks.length + ' total';
-  document.getElementById('list').innerHTML = data.tasks.map(t => {
+  listEl.replaceChildren();
+  if (!data.tasks.length) {
+    listEl.textContent = 'No downloads yet.';
+    return;
+  }
+  for (const t of data.tasks) {
     const pct = t.total_size > 0 ? Math.min(100, Math.round(t.downloaded * 100 / t.total_size)) : 0;
-    return `<div class="task"><strong>${t.filename}</strong><div class="meta">${t.state} · ${pct}%</div>` +
-      `<div class="bar"><div class="fill" style="width:${pct}%"></div></div>` +
-      `<div class="row"><button class="sec" onclick="act('${t.id}','pause')">Pause</button>` +
-      `<button class="sec" onclick="act('${t.id}','resume')">Resume</button>` +
-      `<button class="sec" onclick="act('${t.id}','stop')">Stop</button></div></div>`;
-  }).join('') || 'No downloads yet.';
+    const card = document.createElement('div');
+    card.className = 'task';
+    const title = document.createElement('strong');
+    title.textContent = String(t.filename || '');
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = `${String(t.state || '')} · ${pct}%`;
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const fill = document.createElement('div');
+    fill.className = 'fill';
+    fill.style.width = `${pct}%`;
+    bar.appendChild(fill);
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (const [label, action] of [['Pause', 'pause'], ['Resume', 'resume'], ['Stop', 'stop']]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sec';
+      btn.textContent = label;
+      btn.addEventListener('click', () => act(String(t.id), action));
+      row.appendChild(btn);
+    }
+    card.append(title, meta, bar, row);
+    listEl.appendChild(card);
+  }
 }
 async function addTask() {
   const url = document.getElementById('url').value.trim();
@@ -82,7 +108,7 @@ async function addTask() {
   if (r.ok) { document.getElementById('url').value=''; refresh(); }
 }
 async function act(id, action) {
-  await fetch(`/api/tasks/${id}/${action}`, { method:'POST', headers:hdr() });
+  await fetch(`/api/tasks/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method:'POST', headers:hdr() });
   refresh();
 }
 </script>
