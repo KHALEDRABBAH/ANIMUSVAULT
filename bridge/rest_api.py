@@ -150,6 +150,32 @@ class RunWorkflowRequest(BaseModel):
     context: Dict[str, Any] = Field(default_factory=dict)
 
 
+class MediaFileRequest(BaseModel):
+    file_path: str = Field(..., min_length=1, max_length=1024)
+
+
+class MediaExtractAudioRequest(BaseModel):
+    input_path: str = Field(..., min_length=1, max_length=1024)
+    output_path: str = Field(..., min_length=1, max_length=1024)
+    codec: str = Field(default="mp3", max_length=32)
+    bitrate: str = Field(default="192k", max_length=16)
+
+
+class MediaTrimRequest(BaseModel):
+    input_path: str = Field(..., min_length=1, max_length=1024)
+    output_path: str = Field(..., min_length=1, max_length=1024)
+    start_sec: float = Field(..., ge=0.0)
+    end_sec: float = Field(..., gt=0.0)
+    reencode: bool = Field(default=False)
+
+
+class MediaConvertRequest(BaseModel):
+    input_path: str = Field(..., min_length=1, max_length=1024)
+    output_path: str = Field(..., min_length=1, max_length=1024)
+    video_codec: Optional[str] = Field(default=None, max_length=32)
+    audio_codec: Optional[str] = Field(default=None, max_length=32)
+
+
 class _RateLimiter:
     def __init__(self, max_requests: int = 120, window_seconds: float = 60.0) -> None:
         self.max_requests = max(1, int(max_requests))
@@ -449,6 +475,51 @@ def create_remote_api_app(
     def v1_library_duplicates():
         groups = ResourceLibrary(_db()).find_duplicates()
         return {"group_count": len(groups), "groups": groups}
+
+    @v1.post("/media/probe", dependencies=[Depends(_require_auth)], tags=["media"])
+    def v1_media_probe(req: MediaFileRequest):
+        from engine.media_processor import probe_media
+        try:
+            return probe_media(req.file_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @v1.post("/media/validate", dependencies=[Depends(_require_auth)], tags=["media"])
+    def v1_media_validate(req: MediaFileRequest):
+        from engine.media_processor import validate_media
+        return validate_media(req.file_path)
+
+    @v1.post("/media/extract-audio", dependencies=[Depends(_require_auth)], tags=["media"])
+    def v1_media_extract_audio(req: MediaExtractAudioRequest):
+        from engine.media_processor import extract_audio
+        try:
+            return extract_audio(req.input_path, req.output_path, codec=req.codec, bitrate=req.bitrate)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @v1.post("/media/trim", dependencies=[Depends(_require_auth)], tags=["media"])
+    def v1_media_trim(req: MediaTrimRequest):
+        from engine.media_processor import trim_media
+        try:
+            return trim_media(req.input_path, req.output_path, req.start_sec, req.end_sec, reencode=req.reencode)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @v1.post("/media/convert", dependencies=[Depends(_require_auth)], tags=["media"])
+    def v1_media_convert(req: MediaConvertRequest):
+        from engine.media_processor import convert_media
+        try:
+            return convert_media(req.input_path, req.output_path, video_codec=req.video_codec, audio_codec=req.audio_codec)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     app.include_router(v1)
     return app

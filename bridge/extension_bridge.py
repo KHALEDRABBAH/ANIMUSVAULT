@@ -50,13 +50,17 @@ class ExtensionBridge(QThread):
         "chrome-extension://", "moz-extension://", "edge-extension://")
 
     def __init__(self, auth_token: str, port: int = 9898, parent=None,
-                 allowed_extension_ids: Optional[Iterable[str]] = None):
+                 allowed_extension_ids: Optional[Iterable[str]] = None,
+                 manager=None,
+                 info_path: Optional[str] = None):
         super().__init__(parent)
         self.port = port
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.server: Optional[websockets.WebSocketServer] = None
         self._running = True
         self._auth_token = auth_token
+        self._manager = manager
+        self._info_path_override = info_path
         self._info_path: Optional[str] = None
         self._allowed_extension_ids = {
             str(eid).strip().strip("/") for eid in (allowed_extension_ids or [])
@@ -189,6 +193,21 @@ class ExtensionBridge(QThread):
                             "message": "ANIMUSVAULT bridge connected",
                         }))
                         continue
+                    if message_type == "control":
+                        # Least privilege: browser origins may NEVER invoke task control actions.
+                        if origin:
+                            logger.warning("[SECURITY] Rejected control verb from browser origin: %s", origin)
+                            await websocket.send(json.dumps({
+                                "status": "error",
+                                "message": "Control channel is restricted to local headless clients.",
+                            }))
+                            continue
+                        resp = self._handle_control_action(
+                            str(data.get("action") or ""),
+                            data.get("params") if isinstance(data.get("params"), dict) else {},
+                        )
+                        await websocket.send(json.dumps(resp))
+                        continue
                     if message_type not in ("download", "youtube", "link", "sharepoint-session", "sharepoint-manifest"):
                         await websocket.send(json.dumps({
                             "status": "error",
@@ -317,6 +336,144 @@ class ExtensionBridge(QThread):
         finally:
             self._active_connections = max(0, self._active_connections - 1)
 
+    def _serialize_task(self, task) -> dict:
+        total = int(getattr(task, "total_size", 0) or 0)
+        done = int(getattr(task, "downloaded", 0) or 0)
+        pct = round(min(100.0, done * 100.0 / total), 2) if total > 0 else 0.0
+        state_obj = getattr(task, "state", None)
+        state_name = state_obj.name if hasattr(state_obj, "name") else str(state_obj)
+        return {
+            "id": task.task_id,
+            "url": redact_url(getattr(task, "original_url", "") or getattr(task, "url", "")),
+            "filename": getattr(task, "filename", ""),
+            "state": state_name,
+            "downloaded": done,
+            "total_size": total,
+            "progress_pct": pct,
+            "speed_bps": float(getattr(task, "speed", 0.0) or 0.0),
+            "engine": getattr(task, "engine", ""),
+        }
+
+    def _handle_control_action(self, action: str, params: dict) -> dict:
+        mgr = self._manager
+        if mgr is None:
+            return {"status": "error", "message": "DownloadManager is not attached to bridge."}
+        from engine.downloader import _validate_url
+        from engine.router import IntelligentAcquisitionRouter
+        router = IntelligentAcquisitionRouter()
+
+        try:
+            if action == "status":
+                with mgr._tasks_lock:
+                    tasks = list(mgr.tasks.values())
+                by_state: dict = {}
+                for t in tasks:
+                    st = t.state.name if hasattr(t.state, "name") else str(t.state)
+                    by_state[st] = by_state.get(st, 0) + 1
+                return {
+                    "status": "ok",
+                    "data": {
+                        "active": mgr.get_active_count(),
+                        "speed_bps": float(mgr.get_total_speed() if hasattr(mgr, "get_total_speed") else 0.0),
+                        "total_tasks": len(tasks),
+                        "by_state": by_state,
+                        "manager_attached": True,
+                        "bridge_running": True,
+                    },
+                }
+
+            if action == "list_tasks":
+                state_filter = str(params.get("state") or "").strip().upper()
+                limit = max(1, min(1000, int(params.get("limit") or 50)))
+                offset = max(0, int(params.get("offset") or 0))
+                with mgr._tasks_lock:
+                    items = [self._serialize_task(t) for t in mgr.tasks.values()]
+                if state_filter:
+                    items = [i for i in items if i["state"].upper() == state_filter]
+                return {
+                    "status": "ok",
+                    "data": {
+                        "total": len(items),
+                        "offset": offset,
+                        "limit": limit,
+                        "source": "live_bridge",
+                        "tasks": items[offset:offset + limit],
+                    },
+                }
+
+            if action == "get_task":
+                tid = str(params.get("task_id") or "")
+                with mgr._tasks_lock:
+                    task = mgr.tasks.get(tid)
+                if task is None:
+                    return {"status": "error", "message": f"Task not found: {tid}"}
+                return {"status": "ok", "data": self._serialize_task(task)}
+
+            if action == "create_task":
+                url = str(params.get("url") or "").strip()
+                is_magnet = url.lower().startswith("magnet:")
+                if not url or (not is_magnet and not _validate_url(url)):
+                    return {"status": "error", "message": "URL rejected by SSRF guard."}
+                plan = router.plan(url, probe=False)
+                if is_magnet and not plan.allowed:
+                    return {"status": "error", "message": plan.error or "Invalid magnet URI."}
+                allowed_engines = ("requests", "yt-dlp", "aria2")
+                requested_eng = str(params.get("engine") or "").strip()
+                if requested_eng and requested_eng in allowed_engines:
+                    eng = requested_eng
+                else:
+                    eng = plan.selected_engine if plan.selected_engine in allowed_engines else "requests"
+                tid = mgr.add_task(url, filename=params.get("filename"), engine=eng)
+                mgr.start_task(tid)
+                return {"status": "ok", "data": {"status": "queued", "task_id": tid, "engine": eng}}
+
+            if action == "create_batch":
+                urls = list(params.get("urls") or [])
+                accepted, rejected = [], []
+                allowed_engines = ("requests", "yt-dlp", "aria2")
+                for raw_u in urls[:200]:
+                    u = str(raw_u or "").strip()
+                    is_mag = u.lower().startswith("magnet:")
+                    if not u or (not is_mag and not _validate_url(u)):
+                        rejected.append({"url": redact_url(u), "reason": "SSRF guard"})
+                        continue
+                    plan = router.plan(u, probe=False)
+                    eng = plan.selected_engine if plan.selected_engine in allowed_engines else "requests"
+                    tid = mgr.add_task(u, engine=eng)
+                    mgr.start_task(tid)
+                    accepted.append({"url": redact_url(u), "task_id": tid, "engine": eng})
+                return {"status": "ok", "data": {"accepted": accepted, "rejected": rejected}}
+
+            if action in ("pause_task", "resume_task", "cancel_task", "retry_task", "delete_task"):
+                tid = str(params.get("task_id") or "")
+                with mgr._tasks_lock:
+                    if tid not in mgr.tasks:
+                        return {"status": "error", "message": f"Task not found: {tid}"}
+                if action == "pause_task":
+                    mgr.pause_task(tid)
+                elif action == "resume_task":
+                    mgr.resume_task(tid)
+                elif action == "cancel_task":
+                    mgr.stop_task(tid)
+                elif action == "retry_task":
+                    mgr.start_task(tid)
+                elif action == "delete_task":
+                    mgr.remove_task(tid)
+                state_after = ""
+                with mgr._tasks_lock:
+                    t_after = mgr.tasks.get(tid)
+                    if t_after is not None:
+                        state_after = t_after.state.name if hasattr(t_after.state, "name") else str(t_after.state)
+                return {
+                    "status": "ok",
+                    "data": {"ok": True, "task_id": tid, "action": action, "state": state_after},
+                }
+
+            return {"status": "error", "message": f"Unsupported control action: {action}"}
+        except Exception as exc:
+            logger.warning("[BRIDGE] Control action '%s' failed: %s", action, exc)
+            return {"status": "error", "message": str(exc)}
+
     def _write_info_file(self, info_path: str) -> None:
         """Atomically write {port, token} for native-host / IPC clients."""
         os.makedirs(os.path.dirname(info_path), exist_ok=True)
@@ -331,7 +488,10 @@ class ExtensionBridge(QThread):
         self._info_path = info_path
 
     async def _serve(self):
-        port_range = range(9898, 9910)
+        if self._info_path_override or self.port == 0 or self.port not in range(9898, 9910):
+            port_range = [self.port]
+        else:
+            port_range = range(9898, 9910)
 
         for p in port_range:
             try:
@@ -339,11 +499,12 @@ class ExtensionBridge(QThread):
                     self._handle_client, "127.0.0.1", p,
                     max_size=65536,  # P0: 64KB message size limit to prevent OOM
                 )
-                self.port = p
+                sock = self.server.sockets[0] if self.server.sockets else None
+                self.port = int(sock.getsockname()[1]) if sock is not None else p
                 logger.info("[BRIDGE] WebSocket server listening on ws://127.0.0.1:%s", self.port)
                 
                 # Write bridge info for IPC
-                info_path = os.path.join(resolve_app_data_dir(), ".bridge_info")
+                info_path = self._info_path_override or os.path.join(resolve_app_data_dir(), ".bridge_info")
                 try:
                     self._write_info_file(info_path)
                 except Exception as e:

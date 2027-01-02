@@ -4,6 +4,15 @@ All notable changes to **ANIMUSVAULT** (`Assaclimi Downloader`) are recorded her
 
 ## [1.3.0] — 2026-12-28
 
+### Evolution Directive — End-to-End Platform Integration
+- Added authenticated local-only IPC `"control"` channel on `ExtensionBridge` (empty WebSocket `Origin` enforced so browser extensions cannot control tasks) + headless `bridge/ipc_client.py` (`ANIMUSVAULT_BRIDGE_INFO` aware), wired into `ui/gui_fluent.py` (`manager=self.mgr`), standalone stdio `bridge/mcp_server.py`, and `bridge/cli.py`.
+- Upgraded `bridge/cli.py` from placeholders to real live commands (`download`, `batch`, `list`, `get`, `pause`, `resume`, `cancel`, `retry`, `delete`, `media {inspect,validate,extract-audio,trim,convert,embed-metadata}`, `extensions {list,validate,verify,install,enable,disable,uninstall}`, `workflow {list,run,status}`, `library {search,duplicates}`).
+- Hardened `engine/plugins.py` (`require_sha256`, `verify_all()`, atomic staging install, `resolve_url()`) and wired isolated resolver plugins into `engine/link_resolver.py:_try_plugins` with default-DENY policy for legacy in-process `.py` plugins (`allow_legacy_inprocess_plugins=False`).
+- Hardened `engine/media_processor.py` against symlinks and in-place overwrites + added cooperative `cancel_event`, and exposed media ops across MCP, REST `/api/v1/media/*`, and CLI.
+- Added `engine/adapters/base.py:prepare()`, `DownloadManager.plan_download()`, adaptive concurrency cap on dynamic segment splitting in `engine/downloader.py`, cooperative `WorkflowEngine.cancel_run()` & `trigger_event("post_download", ...)`, and reproducible benchmark harness `scripts/benchmark_engine.py` (`docs/engineering/BENCHMARKS.md`).
+- Added RTL-aware desktop dialogs wired into Command Palette (`Ctrl+K`): `LibraryBrowserDialog`, `AutomationStudioDialog`, and `PluginManagerDialog`.
+- Added `docs/engineering/{EVOLUTION_GAP_AUDIT,BENCHMARKS,CROSS_PLATFORM_MATRIX}.md` and 6 new test suites (including real stdio MCP + CLI + live `ExtensionBridge` E2E verification).
+
 ### Universal Acquisition Platform (Master Engineering Directive Phases 0–16)
 - Added `COMPETITIVE_INTELLIGENCE.md`, `LICENSE_RECOMMENDATION.md` (owner decision pending — no `LICENSE` committed), `docs/engineering/*`, `docs/architecture/*` + `ADR/0001..0004.md`, and `docs/security/{THREAT_MODEL,SECURITY_ARCHITECTURE,PRIVACY_POLICY,SECURITY_AUDIT}.md`.
 - Added `discovery/resource_graph.py` (`ResourceGraph`, `DiscoveryStrategyRegistry`) and fixed inverted `Confidence` string ordering in `discovery/models.py` (`Confidence.rank`).

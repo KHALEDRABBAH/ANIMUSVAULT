@@ -163,6 +163,7 @@ def test_link_resolver_wires_plugins_n_m3u8dl_gallery_debrid_and_curl_cffi(tmp_p
         encoding="utf-8",
     )
     monkeypatch.setattr("engine.plugins.default_plugins_dir", lambda: str(tmp_path))
+    DatabaseManager().set_setting("allow_legacy_inprocess_plugins", True)
     resolver = LinkResolver()
     r_plug = resolver.resolve("https://plug.example/page/1")
     assert r_plug.direct_url == "https://cdn.example/out.zip" and r_plug.filename == "out.zip"

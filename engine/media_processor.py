@@ -1,7 +1,8 @@
-"""Safe FFmpeg/FFprobe Media Processor (Phase 4).
+"""Safe FFmpeg/FFprobe Media Processor (Phase 4 & Evolution Phase D).
 
-Always uses argument arrays with ``shell=False``, validates input files, and
-never interpolates untrusted values into shell commands.
+Always uses argument arrays with ``shell=False``, validates input/output files
+against symlinks and in-place overwrites, supports cooperative cancellation,
+and never interpolates untrusted values into shell commands.
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -46,16 +49,49 @@ def find_ffprobe() -> Optional[str]:
     return None
 
 
-def _run_tool(argv: List[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
-    return subprocess.run(
+def _run_tool(
+    argv: List[str],
+    timeout: float = 120.0,
+    cancel_event: Optional[threading.Event] = None,
+) -> subprocess.CompletedProcess:
+    if cancel_event is None:
+        return subprocess.run(
+            argv,
+            shell=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    proc = subprocess.Popen(
         argv,
         shell=False,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
     )
+    deadline = time.monotonic() + float(timeout)
+    while proc.poll() is None:
+        if cancel_event.is_set():
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise RuntimeError("Media operation cancelled.")
+        if time.monotonic() > deadline:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise subprocess.TimeoutExpired(argv, timeout)
+        time.sleep(0.05)
+    stdout, stderr = proc.communicate()
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
 def _check_input(input_path: str) -> str:
@@ -65,10 +101,21 @@ def _check_input(input_path: str) -> str:
     return resolved
 
 
-def _check_output(output_path: str) -> str:
+def _check_output(output_path: str, input_path: Optional[str] = None) -> str:
     resolved = os.path.abspath(str(output_path or ""))
     if not resolved:
         raise ValueError("Output path is empty")
+    if os.path.islink(resolved):
+        raise ValueError(f"Refusing to write through symlink output path: {output_path}")
+    if input_path:
+        src = os.path.abspath(input_path)
+        if os.path.normcase(src) == os.path.normcase(resolved):
+            raise ValueError("Refusing in-place overwrite of input media file.")
+        try:
+            if os.path.exists(src) and os.path.exists(resolved) and os.path.samefile(src, resolved):
+                raise ValueError("Refusing in-place overwrite of input media file.")
+        except OSError:
+            pass
     parent = os.path.dirname(resolved)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -111,7 +158,11 @@ def _parse_ffmpeg_probe_stderr(text: str, file_path: str) -> Dict[str, Any]:
     }
 
 
-def probe_media(file_path: str, timeout: float = 30.0) -> Dict[str, Any]:
+def probe_media(
+    file_path: str,
+    timeout: float = 30.0,
+    cancel_event: Optional[threading.Event] = None,
+) -> Dict[str, Any]:
     """Inspect streams, codecs, duration, resolution, and chapters of a local media file."""
     src = _check_input(file_path)
     ffprobe = find_ffprobe()
@@ -120,7 +171,7 @@ def probe_media(file_path: str, timeout: float = 30.0) -> Dict[str, Any]:
             ffprobe, "-v", "error", "-print_format", "json",
             "-show_format", "-show_streams", "-show_chapters", src,
         ]
-        res = _run_tool(argv, timeout=timeout)
+        res = _run_tool(argv, timeout=timeout, cancel_event=cancel_event)
         if res.returncode != 0:
             raise RuntimeError(f"ffprobe failed: {res.stderr.strip()[:400]}")
         data = json.loads(res.stdout or "{}")
@@ -152,7 +203,7 @@ def probe_media(file_path: str, timeout: float = 30.0) -> Dict[str, Any]:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("Neither ffprobe nor ffmpeg is installed.")
-    res = _run_tool([ffmpeg, "-hide_banner", "-i", src], timeout=timeout)
+    res = _run_tool([ffmpeg, "-hide_banner", "-i", src], timeout=timeout, cancel_event=cancel_event)
     return _parse_ffmpeg_probe_stderr(res.stderr or "", src)
 
 
@@ -173,33 +224,46 @@ def validate_media(file_path: str, timeout: float = 30.0) -> Dict[str, Any]:
 
 
 def extract_audio(
-    input_path: str, output_path: str, *, codec: str = "mp3", bitrate: str = "192k", timeout: float = 300.0
+    input_path: str,
+    output_path: str,
+    *,
+    codec: str = "mp3",
+    bitrate: str = "192k",
+    timeout: float = 300.0,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg is not installed.")
     src = _check_input(input_path)
-    dst = _check_output(output_path)
+    dst = _check_output(output_path, input_path=src)
     if not _SAFE_CODEC_RE.match(codec or ""):
         raise ValueError(f"Invalid audio codec: {codec!r}")
     if not _SAFE_BITRATE_RE.match(bitrate or ""):
         raise ValueError(f"Invalid bitrate: {bitrate!r}")
     acodec = "libmp3lame" if codec.lower() == "mp3" else codec
     argv = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-vn", "-c:a", acodec, "-b:a", bitrate, dst]
-    res = _run_tool(argv, timeout=timeout)
+    res = _run_tool(argv, timeout=timeout, cancel_event=cancel_event)
     if res.returncode != 0:
         raise RuntimeError(f"Audio extraction failed: {res.stderr.strip()[:400]}")
     return {"ok": True, "input": src, "output": dst, "size_bytes": os.path.getsize(dst)}
 
 
 def trim_media(
-    input_path: str, output_path: str, start_sec: float, end_sec: float, *, reencode: bool = False, timeout: float = 300.0
+    input_path: str,
+    output_path: str,
+    start_sec: float,
+    end_sec: float,
+    *,
+    reencode: bool = False,
+    timeout: float = 300.0,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg is not installed.")
     src = _check_input(input_path)
-    dst = _check_output(output_path)
+    dst = _check_output(output_path, input_path=src)
     start = max(0.0, float(start_sec))
     end = float(end_sec)
     if end <= start:
@@ -208,7 +272,7 @@ def trim_media(
     if not reencode:
         argv += ["-c", "copy"]
     argv.append(dst)
-    res = _run_tool(argv, timeout=timeout)
+    res = _run_tool(argv, timeout=timeout, cancel_event=cancel_event)
     if res.returncode != 0:
         raise RuntimeError(f"Media trim failed: {res.stderr.strip()[:400]}")
     return {"ok": True, "input": src, "output": dst, "start_sec": start, "end_sec": end, "size_bytes": os.path.getsize(dst)}
@@ -221,12 +285,13 @@ def convert_media(
     video_codec: Optional[str] = None,
     audio_codec: Optional[str] = None,
     timeout: float = 600.0,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg is not installed.")
     src = _check_input(input_path)
-    dst = _check_output(output_path)
+    dst = _check_output(output_path, input_path=src)
     argv = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", src]
     if video_codec:
         if not _SAFE_CODEC_RE.match(video_codec):
@@ -237,20 +302,25 @@ def convert_media(
             raise ValueError(f"Invalid audio codec: {audio_codec!r}")
         argv += ["-c:a", audio_codec]
     argv.append(dst)
-    res = _run_tool(argv, timeout=timeout)
+    res = _run_tool(argv, timeout=timeout, cancel_event=cancel_event)
     if res.returncode != 0:
         raise RuntimeError(f"Media conversion failed: {res.stderr.strip()[:400]}")
     return {"ok": True, "input": src, "output": dst, "size_bytes": os.path.getsize(dst)}
 
 
 def embed_metadata(
-    input_path: str, output_path: str, metadata: Dict[str, str], *, timeout: float = 120.0
+    input_path: str,
+    output_path: str,
+    metadata: Dict[str, str],
+    *,
+    timeout: float = 120.0,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg is not installed.")
     src = _check_input(input_path)
-    dst = _check_output(output_path)
+    dst = _check_output(output_path, input_path=src)
     argv = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-c", "copy"]
     for key, value in (metadata or {}).items():
         clean_key = re.sub(r"[^a-zA-Z0-9_\-]", "", str(key))
@@ -258,7 +328,7 @@ def embed_metadata(
             continue
         argv += ["-metadata", f"{clean_key}={value}"]
     argv.append(dst)
-    res = _run_tool(argv, timeout=timeout)
+    res = _run_tool(argv, timeout=timeout, cancel_event=cancel_event)
     if res.returncode != 0:
         raise RuntimeError(f"Metadata embedding failed: {res.stderr.strip()[:400]}")
     return {"ok": True, "input": src, "output": dst, "size_bytes": os.path.getsize(dst)}

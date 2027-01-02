@@ -18,7 +18,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from bridge.bridge_protocol import client_handshake
+from bridge.ipc_client import BridgeControlClient, BridgeUnavailableError, read_bridge_info
 from engine.adapters.registry import default_adapter_registry
 from engine.batch_patterns import expand_batch_pattern, extract_links_from_text
 from engine.database import DatabaseManager
@@ -188,6 +188,67 @@ MCP_TOOLS: List[Dict[str, Any]] = [
         "description": "Probe metadata, streams, and duration for a local media file via FFprobe/FFmpeg.",
         "inputSchema": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]},
     },
+    {
+        "name": "validate_media",
+        "description": "Validate that a local media file is readable and has at least one playable stream.",
+        "inputSchema": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]},
+    },
+    {
+        "name": "extract_audio",
+        "description": "Extract audio from a local media file into a new output path (never overwrites input).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "codec": {"type": "string", "default": "mp3"},
+                "bitrate": {"type": "string", "default": "192k"},
+            },
+            "required": ["input_path", "output_path"],
+        },
+    },
+    {
+        "name": "trim_media",
+        "description": "Trim a local media file to [start_sec, end_sec] into a new output path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "start_sec": {"type": "number"},
+                "end_sec": {"type": "number"},
+                "reencode": {"type": "boolean", "default": False},
+            },
+            "required": ["input_path", "output_path", "start_sec", "end_sec"],
+        },
+    },
+    {
+        "name": "convert_media",
+        "description": "Convert a local media file to a new output format/codecs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "video_codec": {"type": "string"},
+                "audio_codec": {"type": "string"},
+            },
+            "required": ["input_path", "output_path"],
+        },
+    },
+    {
+        "name": "embed_media_metadata",
+        "description": "Embed safe key/value metadata tags into a copy of a local media file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "metadata": {"type": "object"},
+            },
+            "required": ["input_path", "output_path", "metadata"],
+        },
+    },
     # -- Automation --
     {
         "name": "list_workflows",
@@ -286,23 +347,12 @@ class _InvalidParamsError(ValueError):
 
 
 def _read_bridge_info() -> Optional[dict]:
-    path = os.path.join(resolve_app_data_dir(), ".bridge_info")
-    if not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) and data.get("port") and data.get("token") else None
-    except (OSError, ValueError):
-        return None
+    return read_bridge_info()
 
 
-async def _send_to_bridge(url: str, info: dict) -> dict:
-    import websockets
-    async with websockets.connect(f"ws://127.0.0.1:{info['port']}", open_timeout=3) as ws:
-        auth = await asyncio.wait_for(client_handshake(ws, info["token"]), timeout=5)
-        await ws.send(json.dumps({"type": "link", "auth": auth, "url": url}))
-        return json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+def _send_to_bridge(url: str, info: dict) -> dict:
+    # Kept for backward compatibility; uses authenticated control channel.
+    return BridgeControlClient().call("create_task", {"url": url})
 
 
 def _ok_result(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -364,16 +414,24 @@ def _list_all_downloads(manager=None, db=None, state: str = "", limit: int = 50,
     if manager is not None:
         with manager._tasks_lock:
             items = [_serialize_manager_task(t) for t in manager.tasks.values()]
+        source = "manager"
     else:
+        ipc = BridgeControlClient()
+        if ipc.is_available():
+            try:
+                return ipc.call("list_tasks", {"state": state, "limit": limit, "offset": offset})
+            except Exception:
+                pass
         database = db or DatabaseManager()
         items = [_serialize_db_task(r) for r in database.get_all_tasks()]
+        source = "sqlite_offline"
     if state:
         wanted = state.strip().upper()
         items = [i for i in items if str(i.get("state", "")).upper() == wanted]
     total = len(items)
     start = max(0, int(offset))
     end = start + max(1, int(limit))
-    return {"total": total, "offset": start, "limit": max(1, int(limit)), "tasks": items[start:end]}
+    return {"total": total, "offset": start, "limit": max(1, int(limit)), "source": source, "tasks": items[start:end]}
 
 
 def _build_capabilities() -> Dict[str, Any]:
@@ -394,6 +452,16 @@ def _build_capabilities() -> Dict[str, Any]:
 
 
 def _build_system_status(manager=None, db=None) -> Dict[str, Any]:
+    if manager is None:
+        ipc = BridgeControlClient()
+        if ipc.is_available():
+            try:
+                live = ipc.call("status")
+                live["app"] = APP_NAME
+                live["version"] = APP_VERSION
+                return live
+            except Exception:
+                pass
     listing = _list_all_downloads(manager=manager, db=db, limit=10000)
     by_state: Dict[str, int] = {}
     for t in listing["tasks"]:
@@ -472,14 +540,23 @@ def handle_tool_call(
             tid = manager.add_task(url, filename=arguments.get("filename"), engine=eng)
             manager.start_task(tid)
             return _ok_result({"status": "queued", "task_id": tid, "engine": eng})
-        info = _read_bridge_info()
-        if not info:
-            return _err_result("ANIMUSVAULT desktop app is not running.")
-        reply = asyncio.run(_send_to_bridge(url, info))
-        return _ok_result(reply if isinstance(reply, dict) else {"reply": reply})
+        try:
+            reply = BridgeControlClient().call("create_task", {
+                "url": url,
+                "filename": arguments.get("filename"),
+                "engine": arguments.get("engine"),
+            })
+            return _ok_result(reply)
+        except (BridgeUnavailableError, RuntimeError) as exc:
+            return _err_result(str(exc))
 
     if name == "create_download_batch":
         urls = list(arguments.get("urls") or [])
+        if manager is None:
+            try:
+                return _ok_result(BridgeControlClient().call("create_batch", {"urls": urls}))
+            except (BridgeUnavailableError, RuntimeError) as exc:
+                return _err_result(str(exc))
         accepted: List[Dict[str, Any]] = []
         rejected: List[Dict[str, Any]] = []
         for raw_url in urls:
@@ -487,13 +564,10 @@ def handle_tool_call(
             if not u.lower().startswith("magnet:") and not _validate_url(u):
                 rejected.append({"url": redact_url(u), "reason": "SSRF guard"})
                 continue
-            if manager is not None:
-                plan = router.plan(u, probe=False)
-                tid = manager.add_task(u, engine=plan.selected_engine)
-                manager.start_task(tid)
-                accepted.append({"url": redact_url(u), "task_id": tid, "engine": plan.selected_engine})
-            else:
-                rejected.append({"url": redact_url(u), "reason": "No attached manager for batch creation"})
+            plan = router.plan(u, probe=False)
+            tid = manager.add_task(u, engine=plan.selected_engine)
+            manager.start_task(tid)
+            accepted.append({"url": redact_url(u), "task_id": tid, "engine": plan.selected_engine})
         return _ok_result({"accepted": accepted, "rejected": rejected})
 
     if name == "list_downloads":
@@ -523,10 +597,21 @@ def handle_tool_call(
 
     if name in ("pause_download", "resume_download", "cancel_download", "retry_download", "delete_download"):
         tid = str(arguments["task_id"])
+        action_map = {
+            "pause_download": "pause_task",
+            "resume_download": "resume_task",
+            "cancel_download": "cancel_task",
+            "retry_download": "retry_task",
+            "delete_download": "delete_task",
+        }
         if manager is None:
-            return _err_result("No live DownloadManager attached for task control.")
-        if tid not in manager.tasks:
-            return _err_result(f"Task not found: {tid}")
+            try:
+                return _ok_result(BridgeControlClient().call(action_map[name], {"task_id": tid}))
+            except (BridgeUnavailableError, RuntimeError) as exc:
+                return _err_result(str(exc))
+        with manager._tasks_lock:
+            if tid not in manager.tasks:
+                return _err_result(f"Task not found: {tid}")
         if name == "pause_download":
             manager.pause_task(tid)
         elif name == "resume_download":
@@ -551,6 +636,46 @@ def handle_tool_call(
     if name == "get_media_metadata":
         from engine.media_processor import probe_media
         return _ok_result(probe_media(str(arguments["file_path"])))
+
+    if name == "validate_media":
+        from engine.media_processor import validate_media
+        return _ok_result(validate_media(str(arguments["file_path"])))
+
+    if name == "extract_audio":
+        from engine.media_processor import extract_audio
+        return _ok_result(extract_audio(
+            str(arguments["input_path"]),
+            str(arguments["output_path"]),
+            codec=str(arguments.get("codec") or "mp3"),
+            bitrate=str(arguments.get("bitrate") or "192k"),
+        ))
+
+    if name == "trim_media":
+        from engine.media_processor import trim_media
+        return _ok_result(trim_media(
+            str(arguments["input_path"]),
+            str(arguments["output_path"]),
+            float(arguments["start_sec"]),
+            float(arguments["end_sec"]),
+            reencode=bool(arguments.get("reencode", False)),
+        ))
+
+    if name == "convert_media":
+        from engine.media_processor import convert_media
+        return _ok_result(convert_media(
+            str(arguments["input_path"]),
+            str(arguments["output_path"]),
+            video_codec=arguments.get("video_codec"),
+            audio_codec=arguments.get("audio_codec"),
+        ))
+
+    if name == "embed_media_metadata":
+        from engine.media_processor import embed_metadata
+        return _ok_result(embed_metadata(
+            str(arguments["input_path"]),
+            str(arguments["output_path"]),
+            dict(arguments.get("metadata") or {}),
+        ))
 
     # -- Automation --
     if name == "list_workflows":

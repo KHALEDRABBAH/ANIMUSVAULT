@@ -771,6 +771,11 @@ class DownloadManager:
             tasks = list(self.tasks.values())
         return sum(t.speed for t in tasks if t.state == TaskState.DOWNLOADING)
 
+    def plan_download(self, url: str, *, probe: bool = False) -> dict:
+        """Compute an explainable acquisition plan using IntelligentAcquisitionRouter."""
+        from engine.router import IntelligentAcquisitionRouter
+        return IntelligentAcquisitionRouter().plan(url, probe=probe).to_dict()
+
     def get_overall_progress(self) -> tuple[int, int]:
         with self._tasks_lock:
             tasks = list(self.tasks.values())

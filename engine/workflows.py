@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -139,6 +140,8 @@ class WorkflowEngine:
         self.manager = manager
         self.library = library
         self.router = router or IntelligentAcquisitionRouter()
+        self._cancel_events: Dict[str, threading.Event] = {}
+        self._cancel_lock = threading.Lock()
         self._actions: Dict[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = {
             "resolve_url": self._act_resolve_url,
             "expand_batch": self._act_expand_batch,
@@ -177,7 +180,37 @@ class WorkflowEngine:
     def list_runs(self, workflow_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
         return self.db.list_workflow_runs(workflow_id=workflow_id, limit=limit)
 
-    def run_workflow(self, workflow_id: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def cancel_run(self, run_id: str) -> bool:
+        """Signal cooperative cancellation for an active workflow run."""
+        with self._cancel_lock:
+            ev = self._cancel_events.get(run_id)
+        if ev is None:
+            return False
+        ev.set()
+        return True
+
+    def trigger_event(self, event_name: str, context: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """Execute all enabled workflows whose ``trigger`` matches ``event_name``."""
+        results: List[Dict[str, Any]] = []
+        for rec in self.db.list_workflows():
+            if not rec.get("enabled"):
+                continue
+            defn = rec.get("definition") or {}
+            if defn.get("trigger") != event_name:
+                continue
+            try:
+                results.append(self.run_workflow(rec["id"], context=context))
+            except Exception as exc:
+                logger.warning("[WORKFLOW-EVENT] Trigger '%s' failed for '%s': %s", event_name, rec["id"], exc)
+        return results
+
+    def run_workflow(
+        self,
+        workflow_id: str,
+        context: Optional[Dict[str, Any]] = None,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
         rec = self.db.get_workflow(workflow_id)
         if not rec:
             raise KeyError(f"Workflow not found: {workflow_id}")
@@ -185,62 +218,82 @@ class WorkflowEngine:
         run_id = "run_" + uuid.uuid4().hex[:12]
         ctx: Dict[str, Any] = dict(context or {})
         logs: List[Dict[str, Any]] = []
+        ev = cancel_event or threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[run_id] = ev
 
         self.db.save_workflow_run(run_id, workflow_id, "running", ctx, logs)
         overall_status = "completed"
         overall_error = ""
 
-        for step in defn.steps:
-            if not evaluate_condition(step.when, ctx):
-                logs.append({"step_id": step.id, "action": step.action, "status": "skipped", "reason": f"when={step.when}"})
-                continue
-            handler = self._actions.get(step.action)
-            if handler is None:
-                err = f"Unknown action: {step.action}"
-                logs.append({"step_id": step.id, "action": step.action, "status": "failed", "error": err})
-                overall_status = "failed"
-                overall_error = err
-                if step.on_error != "continue":
+        try:
+            for step in defn.steps:
+                if ev.is_set():
+                    overall_status = "cancelled"
+                    overall_error = "Cancelled by request"
+                    logs.append({"step_id": step.id, "action": step.action, "status": "cancelled"})
                     break
-                continue
+                if not evaluate_condition(step.when, ctx):
+                    logs.append({"step_id": step.id, "action": step.action, "status": "skipped", "reason": f"when={step.when}"})
+                    continue
+                handler = self._actions.get(step.action)
+                if handler is None:
+                    err = f"Unknown action: {step.action}"
+                    logs.append({"step_id": step.id, "action": step.action, "status": "failed", "error": err})
+                    overall_status = "failed"
+                    overall_error = err
+                    if step.on_error != "continue":
+                        break
+                    continue
 
-            attempt = 0
-            succeeded = False
-            last_err = ""
-            output: Dict[str, Any] = {}
-            while attempt <= step.retries:
-                attempt += 1
-                t0 = time.monotonic()
-                try:
-                    output = handler(step.params, ctx)
-                    succeeded = True
+                attempt = 0
+                succeeded = False
+                last_err = ""
+                output: Dict[str, Any] = {}
+                while attempt <= step.retries:
+                    if ev.is_set():
+                        break
+                    attempt += 1
+                    t0 = time.monotonic()
+                    try:
+                        output = handler(step.params, ctx)
+                        succeeded = True
+                        logs.append({
+                            "step_id": step.id,
+                            "action": step.action,
+                            "status": "ok",
+                            "attempt": attempt,
+                            "duration_ms": round((time.monotonic() - t0) * 1000, 2),
+                            "output": output,
+                        })
+                        ctx[step.id] = output
+                        ctx.update({k: v for k, v in output.items() if k not in ("status",)})
+                        break
+                    except Exception as exc:
+                        last_err = str(exc)
+                        logger.warning("[WORKFLOW-%s] Step '%s' attempt %d failed: %s", workflow_id, step.id, attempt, exc)
+
+                if ev.is_set() and not succeeded:
+                    overall_status = "cancelled"
+                    overall_error = "Cancelled by request"
+                    logs.append({"step_id": step.id, "action": step.action, "status": "cancelled"})
+                    break
+
+                if not succeeded:
                     logs.append({
                         "step_id": step.id,
                         "action": step.action,
-                        "status": "ok",
-                        "attempt": attempt,
-                        "duration_ms": round((time.monotonic() - t0) * 1000, 2),
-                        "output": output,
+                        "status": "failed",
+                        "attempts": attempt,
+                        "error": last_err,
                     })
-                    ctx[step.id] = output
-                    ctx.update({k: v for k, v in output.items() if k not in ("status",)})
-                    break
-                except Exception as exc:
-                    last_err = str(exc)
-                    logger.warning("[WORKFLOW-%s] Step '%s' attempt %d failed: %s", workflow_id, step.id, attempt, exc)
-
-            if not succeeded:
-                logs.append({
-                    "step_id": step.id,
-                    "action": step.action,
-                    "status": "failed",
-                    "attempts": attempt,
-                    "error": last_err,
-                })
-                if step.on_error != "continue":
-                    overall_status = "failed"
-                    overall_error = last_err
-                    break
+                    if step.on_error != "continue":
+                        overall_status = "failed"
+                        overall_error = last_err
+                        break
+        finally:
+            with self._cancel_lock:
+                self._cancel_events.pop(run_id, None)
 
         self.db.save_workflow_run(run_id, workflow_id, overall_status, ctx, logs, finished=True, error_msg=overall_error)
         return {

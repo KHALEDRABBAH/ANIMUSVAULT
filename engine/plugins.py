@@ -155,7 +155,7 @@ def _contained_entry_path(plugin_dir: str, entry_point: str) -> Optional[str]:
     return candidate
 
 
-def validate_plugin_dir(plugin_dir: str) -> Tuple[bool, List[str], Optional[PluginManifest]]:
+def validate_plugin_dir(plugin_dir: str, *, require_sha256: bool = False) -> Tuple[bool, List[str], Optional[PluginManifest]]:
     """Validate a manifest-driven plugin directory without executing any plugin code."""
     errors: List[str] = []
     if not plugin_dir or not os.path.isdir(plugin_dir):
@@ -202,6 +202,8 @@ def validate_plugin_dir(plugin_dir: str) -> Tuple[bool, List[str], Optional[Plug
         errors.append(f"Unsafe or invalid entry_point path: {entry_point!r}")
     elif not os.path.isfile(entry_abs):
         errors.append(f"entry_point file does not exist: {entry_point!r}")
+    elif require_sha256 and not sha_expected:
+        errors.append("Manifest is missing required sha256 integrity digest.")
     elif sha_expected:
         actual = _sha256_file(entry_abs)
         if actual.lower() != sha_expected:
@@ -280,9 +282,16 @@ def run_plugin_isolated(
 class PluginRegistry:
     """Manages manifest-driven plugins and persisted enable/disable state."""
 
-    def __init__(self, plugins_dir: Optional[str] = None, state_file: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        plugins_dir: Optional[str] = None,
+        state_file: Optional[str] = None,
+        *,
+        require_sha256: bool = False,
+    ) -> None:
         self.plugins_dir = os.path.abspath(plugins_dir or default_plugins_dir())
         self.state_file = os.path.abspath(state_file or os.path.join(self.plugins_dir, ".registry_state.json"))
+        self.require_sha256 = bool(require_sha256)
         self._state: Dict[str, Dict[str, Any]] = self._load_state()
         self._discovered: Dict[str, Tuple[PluginManifest, str]] = {}
 
@@ -312,7 +321,7 @@ class PluginRegistry:
             sub = os.path.join(self.plugins_dir, entry)
             if not os.path.isdir(sub) or entry.startswith("_"):
                 continue
-            ok, errors, manifest = validate_plugin_dir(sub)
+            ok, errors, manifest = validate_plugin_dir(sub, require_sha256=self.require_sha256)
             if ok and manifest is not None:
                 self._discovered[manifest.id] = (manifest, sub)
                 found.append(manifest)
@@ -357,19 +366,82 @@ class PluginRegistry:
         self._save_state()
         return True
 
+    def verify_all(self) -> Dict[str, Any]:
+        """Re-validate schema, path containment, and SHA-256 hashes without executing any plugin."""
+        results: List[Dict[str, Any]] = []
+        if os.path.isdir(self.plugins_dir):
+            for entry in sorted(os.listdir(self.plugins_dir)):
+                sub = os.path.join(self.plugins_dir, entry)
+                if not os.path.isdir(sub) or entry.startswith("_") or ".staging" in entry or ".bak" in entry:
+                    continue
+                ok, errors, manifest = validate_plugin_dir(sub, require_sha256=self.require_sha256)
+                results.append({
+                    "dir": entry,
+                    "id": manifest.id if manifest else entry,
+                    "valid": ok,
+                    "errors": errors,
+                    "has_sha256": bool(manifest and manifest.sha256),
+                })
+        return {"count": len(results), "all_valid": all(r["valid"] for r in results), "results": results}
+
     def install_plugin(self, source_dir: str) -> Tuple[bool, List[str], Optional[PluginManifest]]:
-        ok, errors, manifest = validate_plugin_dir(source_dir)
+        ok, errors, manifest = validate_plugin_dir(source_dir, require_sha256=self.require_sha256)
         if not ok or manifest is None:
             return False, errors, manifest
         os.makedirs(self.plugins_dir, exist_ok=True)
         dest = os.path.join(self.plugins_dir, manifest.id)
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
-        shutil.copytree(source_dir, dest)
+        staging = os.path.join(self.plugins_dir, f".{manifest.id}.staging")
+        backup = os.path.join(self.plugins_dir, f".{manifest.id}.bak")
+        if os.path.exists(staging):
+            shutil.rmtree(staging)
+        shutil.copytree(source_dir, staging)
+        # Re-validate staged copy before swapping into place.
+        s_ok, s_errors, _ = validate_plugin_dir(staging, require_sha256=self.require_sha256)
+        if not s_ok:
+            shutil.rmtree(staging, ignore_errors=True)
+            return False, s_errors, manifest
+        try:
+            if os.path.exists(backup):
+                shutil.rmtree(backup)
+            if os.path.exists(dest):
+                os.replace(dest, backup)
+            os.replace(staging, dest)
+            if os.path.exists(backup):
+                shutil.rmtree(backup, ignore_errors=True)
+        except OSError as exc:
+            if os.path.exists(backup) and not os.path.exists(dest):
+                os.replace(backup, dest)
+            shutil.rmtree(staging, ignore_errors=True)
+            return False, [f"Atomic install failed: {exc}"], manifest
         self._state.setdefault(manifest.id, {})["enabled"] = True
         self._save_state()
         self.discover()
         return True, [], manifest
+
+    def resolve_url(self, url: str, *, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+        """Query enabled isolated resolver plugins with ``resolver:url`` permission."""
+        from engine.downloader import _validate_url
+        self.discover()
+        for pid, (manifest, pdir) in sorted(self._discovered.items()):
+            if manifest.plugin_type != "resolver":
+                continue
+            if "resolver:url" not in manifest.permissions:
+                continue
+            if not bool(self._state.get(pid, {}).get("enabled", True)):
+                continue
+            try:
+                match_res = run_plugin_isolated(manifest, pdir, "match", {"url": url}, timeout=timeout)
+                if not match_res.get("matched"):
+                    continue
+                out = run_plugin_isolated(manifest, pdir, "resolve", {"url": url}, timeout=timeout)
+                direct = str(out.get("direct_url") or out.get("url") or "").strip()
+                if direct and _validate_url(direct):
+                    out["direct_url"] = direct
+                    out["plugin_id"] = pid
+                    return out
+            except Exception as exc:
+                logger.warning("[PLUGIN] Isolated resolver '%s' failed: %s", pid, exc)
+        return None
 
     def uninstall_plugin(self, plugin_id: str) -> bool:
         self.discover()

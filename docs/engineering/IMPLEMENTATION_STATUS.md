@@ -1,7 +1,8 @@
 # Implementation Status
 
-- **Verification run date:** 2026-12-28
-- **Test suite:** `python -m pytest tests -q --tb=short` — **264 passed in 59.24s** (0 failures)
+- **Verification run date:** 2027-01-02
+- **Test suite:** `python -m pytest tests -q --tb=short` — **271 passed in 67.62s** (0 failures)
+- **Local HTTP benchmark (8 MB loopback):** 1 seg `91.13 MB/s`, 4 seg `108.85 MB/s`, TTFB `24.82 ms`, SHA-256 verified (`docs/engineering/BENCHMARKS.md`)
 - **Architecture boundary gate:** `lower -> ui`: `0`, `engine -> bridge`: `0`
 - **JS syntax & manifests:** `node --check` passed on all 4 JS files; `manifest.json` & `manifest.firefox.json` valid JSON
 

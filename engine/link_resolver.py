@@ -187,8 +187,31 @@ class LinkResolver:
 
     def _try_plugins(self, url: str) -> Optional[ResolvedLink]:
         try:
+            from engine.database import DatabaseManager
             from engine.downloader import _validate_url
-            from engine.plugins import load_plugins_from_dir, match_plugin
+            from engine.plugins import PluginRegistry, load_plugins_from_dir, match_plugin
+
+            # 1. Preferred: enabled manifest-driven isolated resolver plugins
+            iso_out = PluginRegistry().resolve_url(url)
+            if isinstance(iso_out, dict) and iso_out.get("direct_url") and _validate_url(str(iso_out["direct_url"])):
+                direct = str(iso_out["direct_url"])
+                return ResolvedLink(
+                    original_url=url,
+                    direct_url=direct,
+                    filename=str(iso_out.get("filename") or self._guess_filename(direct)),
+                    size=int(iso_out.get("size") or 0),
+                    engine=str(iso_out.get("engine") or "requests"),
+                )
+
+            # 2. Legacy in-process plugins are default-DENY unless explicitly opted in.
+            allow_legacy = False
+            try:
+                allow_legacy = bool(DatabaseManager().get_setting("allow_legacy_inprocess_plugins", False))
+            except Exception:
+                allow_legacy = False
+            if not allow_legacy:
+                return None
+
             plugins = load_plugins_from_dir()
             plugin = match_plugin(url, plugins)
             if plugin is None:

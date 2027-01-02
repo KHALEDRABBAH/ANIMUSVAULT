@@ -57,5 +57,17 @@ class TransferEngineAdapter(ABC):
             return False, caps.unavailable_reason or f"Engine '{self.name}' is unavailable"
         return True, ""
 
+    def prepare(self, url: str, **kwargs) -> Dict[str, Any]:
+        """Return normalized transfer launch metadata after validation."""
+        ok, err = self.validate(url)
+        if not ok:
+            raise ValueError(err)
+        return {
+            "engine": self.name,
+            "url": url,
+            "capabilities": self.capabilities().to_dict(),
+            "options": dict(kwargs),
+        }
+
 
 __all__ = ["EngineCapabilities", "TransferEngineAdapter"]

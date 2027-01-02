@@ -143,7 +143,8 @@ class MainWindow(FluentWorkbenchWindow):
         _ext_id = str(self.mgr.db.get_setting("chrome_extension_id", "") or "").strip()
         self._bridge = ExtensionBridge(
             auth_token=auth_token, parent=self,
-            allowed_extension_ids=[_ext_id] if _ext_id else None)
+            allowed_extension_ids=[_ext_id] if _ext_id else None,
+            manager=self.mgr)
         self._bridge.link_received.connect(self._on_extension_link)
         self._bridge.download_received.connect(self._on_extension_download)
         self._bridge.sharepoint_session_received.connect(
@@ -883,6 +884,9 @@ class MainWindow(FluentWorkbenchWindow):
             ("New Batch Download", "Open multi-URL dialog", self._on_add),
             ("Smart LinkGrabber", "Extract & filter links from messy text or [001-050] patterns", self._open_link_grabber),
             ("Universal Resource Inspector", "Inspect URL metadata, verified vs estimated fields & engine plan", self._open_resource_inspector),
+            ("Local Resource Library", "Search indexed downloads, tags, SHA-256 duplicates & export JSON", self._open_library_browser),
+            ("Automation Studio", "Create, validate, run & inspect declarative workflows", self._open_automation_studio),
+            ("Plugin Manager", "Inspect isolated plugins, permissions & integrity hashes", self._open_plugin_manager),
             ("Toggle Floating Drop Basket", "Show/hide always-on-top drag-and-drop widget", self._toggle_drop_basket),
             ("Start All Queued", "Resume or start all queued transfers", lambda: self.mgr.start_all(resume_paused_queue=True)),
             ("Pause All Active", "Pause every running download", self.mgr.pause_all),
@@ -900,6 +904,18 @@ class MainWindow(FluentWorkbenchWindow):
         if dlg.exec() == QDialog.Accepted and dlg.selected_url:
             self._resolve_and_add([dlg.selected_url], "best")
             self.status_bar.update_entry("status", text="Queued inspected resource.")
+
+    def _open_library_browser(self):
+        from ui.dialogs.library_browser import LibraryBrowserDialog
+        LibraryBrowserDialog(db=self.mgr.db, parent=self).exec()
+
+    def _open_automation_studio(self):
+        from ui.dialogs.automation_studio import AutomationStudioDialog
+        AutomationStudioDialog(manager=self.mgr, db=self.mgr.db, parent=self).exec()
+
+    def _open_plugin_manager(self):
+        from ui.dialogs.plugin_manager import PluginManagerDialog
+        PluginManagerDialog(parent=self).exec()
 
     def _open_link_grabber(self, initial_text: str = ""):
         from ui.dialogs.link_grabber import LinkGrabberDialog

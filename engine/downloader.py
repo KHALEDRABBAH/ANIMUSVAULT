@@ -1203,7 +1203,8 @@ class DownloadTask:
                     elif (self.dynamic_splitting
                           and not errors
                           and not self._stop_event.is_set()
-                          and len(specs) < max_cap):
+                          and len(specs) < max_cap
+                          and len(pending) < self.concurrency_controller.recommended_segments()):
                         stolen = self._try_steal_segment(specs)
                         if stolen is not None:
                             pending[executor.submit(self._download_segment, stolen)] = stolen
@@ -2122,8 +2123,15 @@ class DownloadTask:
         # Register completed file in local ResourceLibrary (non-destructive)
         try:
             from engine.library import ResourceLibrary
-            ResourceLibrary(self.db).index_file(
+            _lib = ResourceLibrary(self.db)
+            _lib.index_file(
                 fp, source_url=self.original_url or self.url, task_id=self.task_id, compute_hash=False
+            )
+            # Fire enabled post_download workflows (no-op if none configured)
+            from engine.workflows import WorkflowEngine
+            WorkflowEngine(self.db, library=_lib).trigger_event(
+                "post_download",
+                {"task_id": self.task_id, "filepath": fp, "filename": self.filename, "url": self.original_url or self.url},
             )
         except Exception:
             pass
