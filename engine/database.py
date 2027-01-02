@@ -177,7 +177,63 @@ class DatabaseManager:
             ''')
             self._conn.commit()
             self._conn.execute("PRAGMA user_version = 1")
+            version = 1
             logger.info("Database migrated to schema v1 (integrity_records, resolver_events)")
+
+        if version < 2:
+            cursor = self._conn.cursor()
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS workflows (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    definition_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS workflow_runs (
+                    run_id TEXT PRIMARY KEY,
+                    workflow_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    input_json TEXT NOT NULL DEFAULT '{}',
+                    log_json TEXT NOT NULL DEFAULT '[]',
+                    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    finished_at TIMESTAMP,
+                    error_msg TEXT NOT NULL DEFAULT ''
+                )
+            ''')
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS library_items (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT,
+                    filename TEXT NOT NULL,
+                    filepath TEXT NOT NULL,
+                    source_url TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'other',
+                    mime_type TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    sha256 TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS library_tags (
+                    item_id TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    PRIMARY KEY(item_id, tag),
+                    FOREIGN KEY(item_id) REFERENCES library_items(id) ON DELETE CASCADE
+                )
+            ''')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_library_sha256 ON library_items(sha256)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_library_category ON library_items(category)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_library_tags_tag ON library_tags(tag)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs(workflow_id)')
+            self._conn.commit()
+            self._conn.execute("PRAGMA user_version = 2")
+            logger.info("Database migrated to schema v2 (workflows, workflow_runs, library_items, library_tags)")
 
     def execute_write(self, query: str, params: tuple = ()) -> bool:
         with self._lock:
@@ -335,3 +391,215 @@ class DatabaseManager:
             "INSERT INTO history (task_id, filename, size, filepath) VALUES (?, ?, ?, ?)",
             (task_id, filename, size, filepath)
         )
+
+    # Workflows (schema v2)
+    def save_workflow(self, workflow_id: str, name: str, definition: dict, enabled: bool = True) -> None:
+        self.execute_write(
+            """
+            INSERT INTO workflows (id, name, definition_json, enabled, updated_at)
+            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                definition_json = excluded.definition_json,
+                enabled = excluded.enabled,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (workflow_id, name, json.dumps(definition), 1 if enabled else 0),
+        )
+
+    def get_workflow(self, workflow_id: str) -> Optional[dict]:
+        rows = self.execute_read(
+            "SELECT id, name, definition_json, enabled, created_at, updated_at FROM workflows WHERE id = ?",
+            (workflow_id,),
+        )
+        if not rows:
+            return None
+        wid, name, def_json, enabled, created_at, updated_at = rows[0]
+        try:
+            defn = json.loads(def_json)
+        except (ValueError, TypeError):
+            defn = {}
+        return {
+            "id": wid, "name": name, "definition": defn,
+            "enabled": bool(enabled), "created_at": created_at, "updated_at": updated_at,
+        }
+
+    def list_workflows(self) -> List[dict]:
+        rows = self.execute_read(
+            "SELECT id, name, definition_json, enabled, created_at, updated_at FROM workflows ORDER BY updated_at DESC"
+        )
+        out: List[dict] = []
+        for wid, name, def_json, enabled, created_at, updated_at in rows:
+            try:
+                defn = json.loads(def_json)
+            except (ValueError, TypeError):
+                defn = {}
+            out.append({
+                "id": wid, "name": name, "definition": defn,
+                "enabled": bool(enabled), "created_at": created_at, "updated_at": updated_at,
+            })
+        return out
+
+    def delete_workflow(self, workflow_id: str) -> None:
+        self.execute_write("DELETE FROM workflows WHERE id = ?", (workflow_id,))
+
+    def save_workflow_run(
+        self, run_id: str, workflow_id: str, status: str, input_data: dict, log_entries: list,
+        *, finished: bool = False, error_msg: str = "",
+    ) -> None:
+        if finished:
+            self.execute_write(
+                """
+                INSERT INTO workflow_runs (run_id, workflow_id, status, input_json, log_json, finished_at, error_msg)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    status = excluded.status,
+                    log_json = excluded.log_json,
+                    finished_at = CURRENT_TIMESTAMP,
+                    error_msg = excluded.error_msg
+                """,
+                (run_id, workflow_id, status, json.dumps(input_data), json.dumps(log_entries), error_msg),
+            )
+        else:
+            self.execute_write(
+                """
+                INSERT OR REPLACE INTO workflow_runs (run_id, workflow_id, status, input_json, log_json, error_msg)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, workflow_id, status, json.dumps(input_data), json.dumps(log_entries), error_msg),
+            )
+
+    def get_workflow_run(self, run_id: str) -> Optional[dict]:
+        rows = self.execute_read(
+            "SELECT run_id, workflow_id, status, input_json, log_json, started_at, finished_at, error_msg "
+            "FROM workflow_runs WHERE run_id = ?",
+            (run_id,),
+        )
+        if not rows:
+            return None
+        rid, wid, status, inp, logs, started, finished, err = rows[0]
+        return {
+            "run_id": rid, "workflow_id": wid, "status": status,
+            "input": json.loads(inp) if inp else {},
+            "logs": json.loads(logs) if logs else [],
+            "started_at": started, "finished_at": finished, "error_msg": err,
+        }
+
+    def list_workflow_runs(self, workflow_id: Optional[str] = None, limit: int = 50) -> List[dict]:
+        if workflow_id:
+            rows = self.execute_read(
+                "SELECT run_id, workflow_id, status, started_at, finished_at, error_msg "
+                "FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?",
+                (workflow_id, max(1, int(limit))),
+            )
+        else:
+            rows = self.execute_read(
+                "SELECT run_id, workflow_id, status, started_at, finished_at, error_msg "
+                "FROM workflow_runs ORDER BY started_at DESC LIMIT ?",
+                (max(1, int(limit)),),
+            )
+        cols = ["run_id", "workflow_id", "status", "started_at", "finished_at", "error_msg"]
+        return [dict(zip(cols, r)) for r in rows]
+
+    # Local Resource Library (schema v2)
+    def upsert_library_item(self, item: dict) -> None:
+        self.execute_write(
+            """
+            INSERT INTO library_items (id, task_id, filename, filepath, source_url, category, mime_type, size_bytes, sha256, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                task_id = COALESCE(excluded.task_id, library_items.task_id),
+                filename = excluded.filename,
+                filepath = excluded.filepath,
+                source_url = excluded.source_url,
+                category = excluded.category,
+                mime_type = excluded.mime_type,
+                size_bytes = excluded.size_bytes,
+                sha256 = excluded.sha256,
+                metadata_json = excluded.metadata_json
+            """,
+            (
+                item["id"], item.get("task_id"), item["filename"], item["filepath"],
+                item.get("source_url", ""), item.get("category", "other"),
+                item.get("mime_type", ""), int(item.get("size_bytes", 0)),
+                item.get("sha256", ""), json.dumps(item.get("metadata") or {}),
+            ),
+        )
+
+    def get_library_item(self, item_id: str) -> Optional[dict]:
+        rows = self.execute_read(
+            "SELECT id, task_id, filename, filepath, source_url, category, mime_type, size_bytes, sha256, metadata_json, added_at "
+            "FROM library_items WHERE id = ?",
+            (item_id,),
+        )
+        if not rows:
+            return None
+        return self._hydrate_library_row(rows[0])
+
+    def _hydrate_library_row(self, row: tuple) -> dict:
+        cols = ["id", "task_id", "filename", "filepath", "source_url", "category", "mime_type", "size_bytes", "sha256", "metadata_json", "added_at"]
+        data = dict(zip(cols, row))
+        try:
+            data["metadata"] = json.loads(data.pop("metadata_json") or "{}")
+        except (ValueError, TypeError):
+            data["metadata"] = {}
+        tag_rows = self.execute_read("SELECT tag FROM library_tags WHERE item_id = ? ORDER BY tag", (data["id"],))
+        data["tags"] = [r[0] for r in tag_rows]
+        return data
+
+    def add_library_tag(self, item_id: str, tag: str) -> None:
+        clean = str(tag or "").strip().lower()
+        if clean:
+            self.execute_write("INSERT OR IGNORE INTO library_tags (item_id, tag) VALUES (?, ?)", (item_id, clean))
+
+    def remove_library_tag(self, item_id: str, tag: str) -> None:
+        clean = str(tag or "").strip().lower()
+        if clean:
+            self.execute_write("DELETE FROM library_tags WHERE item_id = ? AND tag = ?", (item_id, clean))
+
+    def search_library_items(
+        self, query: str = "", category: str = "", tag: str = "", limit: int = 50, offset: int = 0
+    ) -> List[dict]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if query:
+            like = f"%{query}%"
+            clauses.append("(li.filename LIKE ? OR li.filepath LIKE ? OR li.source_url LIKE ?)")
+            params.extend([like, like, like])
+        if category:
+            clauses.append("li.category = ?")
+            params.append(category.strip().lower())
+        join_sql = ""
+        if tag:
+            join_sql = " JOIN library_tags lt ON lt.item_id = li.id "
+            clauses.append("lt.tag = ?")
+            params.append(tag.strip().lower())
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (
+            "SELECT DISTINCT li.id, li.task_id, li.filename, li.filepath, li.source_url, "
+            "li.category, li.mime_type, li.size_bytes, li.sha256, li.metadata_json, li.added_at "
+            f"FROM library_items li {join_sql} {where_sql} "
+            "ORDER BY li.added_at DESC LIMIT ? OFFSET ?"
+        )
+        params.extend([max(1, int(limit)), max(0, int(offset))])
+        rows = self.execute_read(sql, tuple(params))
+        return [self._hydrate_library_row(r) for r in rows]
+
+    def find_library_duplicates(self) -> List[dict]:
+        rows = self.execute_read(
+            "SELECT sha256, COUNT(*) as cnt FROM library_items "
+            "WHERE sha256 != '' GROUP BY sha256 HAVING cnt > 1 ORDER BY cnt DESC"
+        )
+        groups: List[dict] = []
+        for sha, count in rows:
+            item_rows = self.execute_read(
+                "SELECT id, task_id, filename, filepath, source_url, category, mime_type, size_bytes, sha256, metadata_json, added_at "
+                "FROM library_items WHERE sha256 = ? ORDER BY added_at ASC",
+                (sha,),
+            )
+            groups.append({
+                "sha256": sha,
+                "count": count,
+                "items": [self._hydrate_library_row(r) for r in item_rows],
+            })
+        return groups

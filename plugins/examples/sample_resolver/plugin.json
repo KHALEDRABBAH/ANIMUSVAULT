@@ -1,0 +1,13 @@
+{
+  "id": "sample-resolver",
+  "name": "Sample Resolver Plugin",
+  "version": "1.0.0",
+  "plugin_type": "resolver",
+  "description": "Reference manifest-driven resolver plugin communicating via isolated JSON stdio.",
+  "author": "ANIMUSVAULT",
+  "entry_point": "main.py",
+  "min_app_version": "1.0.0",
+  "permissions": ["resolver:url"],
+  "config_schema": {},
+  "isolated": true
+}

@@ -17,6 +17,7 @@
     "activeTab",
     "scripting",
     "webRequest",
+    "contextMenus",
     "nativeMessaging"
   ],
   "host_permissions": [

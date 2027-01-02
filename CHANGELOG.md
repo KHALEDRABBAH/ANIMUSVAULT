@@ -4,6 +4,17 @@ All notable changes to **ANIMUSVAULT** (`Assaclimi Downloader`) are recorded her
 
 ## [1.3.0] — 2026-12-28
 
+### Universal Acquisition Platform (Master Engineering Directive Phases 0–16)
+- Added `COMPETITIVE_INTELLIGENCE.md`, `LICENSE_RECOMMENDATION.md` (owner decision pending — no `LICENSE` committed), `docs/engineering/*`, `docs/architecture/*` + `ADR/0001..0004.md`, and `docs/security/{THREAT_MODEL,SECURITY_ARCHITECTURE,PRIVACY_POLICY,SECURITY_AUDIT}.md`.
+- Added `discovery/resource_graph.py` (`ResourceGraph`, `DiscoveryStrategyRegistry`) and fixed inverted `Confidence` string ordering in `discovery/models.py` (`Confidence.rank`).
+- Added `engine/state_machine.py` (`TransferStateMachine`), `AdaptiveConcurrencyController` in `engine/transfer_core.py`, RFC 9110 `ETag`/`Last-Modified`/`If-Range` stale-segment recovery in `engine/downloader.py`, `engine/adapters/*` (`http`, `yt-dlp`, `aria2`, `stream`, `gallery`), and `engine/router.py` (`IntelligentAcquisitionRouter`).
+- Added `engine/media_processor.py` (`shell=False` FFmpeg/FFprobe probe/trim/extract/convert/metadata/validate) and `authentication/storage.py` (`SecretStorageBackend`, `WindowsDPAPIBackend`, `UnsupportedPlatformBackend`).
+- Upgraded `engine/plugins.py` with `PluginManifest` (`plugin.json`, permission allowlist, entry-point path containment, SHA-256 check), `PluginRegistry`, and `run_plugin_isolated()` (`python -I` subprocess, scrubbed env, timeout, stdout cap) plus `plugins/examples/sample_resolver/`.
+- Added additive SQLite v1→v2 migration in `engine/database.py` (`workflows`, `workflow_runs`, `library_items`, `library_tags`), declarative `engine/workflows.py` (no `eval()`), and local-first `engine/library.py` with non-destructive auto-indexing on download completion.
+- Upgraded `bridge/mcp_server.py` to MCP `2025-03-26` (`structuredContent`, `resources/*`, 30+ state-backed tools, `-32601`/`-32602`), `bridge/rest_api.py` to versioned `/api/v1/` (legacy `/api/*` aliases, per-IP rate limiting, explicit localhost CORS, redacted logging), and added `bridge/cli.py` + `animus.py`.
+- Upgraded Browser Extension 2.0 with `contextMenus` (`manifest.json`, `background.js`) and `browser_extension/manifest.firefox.json`.
+- Added `ui/dialogs/resource_inspector.py` wired into the Command Palette (`ui/gui_fluent.py`) and updated `ANIMUSVAULT.spec` hiddenimports.
+
 ### Architecture & Organization
 - Reorganized root Python modules into clean domain packages: `engine/`, `ui/`, `bridge/`, `scripts/`, `installer/`, and `assets/icons/` (`b4f007b`).
 - Split monolithic modules into focused units: `engine/transfer_core.py`, `engine/download_manager.py`, `ui/app_helpers.py`, `ui/components/{metric_card,segment_map}.py`, and `ui/dialogs/{settings,video_format,playlist,discovery,transfer_prompts,torrent_selection}.py` (`94969f8`).

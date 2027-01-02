@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/UI-PySide6%20Fluent-41CD52?logo=qt&logoColor=white" alt="PySide6 Fluent UI" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Manifest V3 extension" />
-    <img src="https://img.shields.io/badge/Tests-242%20passed-2ea44f" alt="242 pytest tests passed" />
+    <img src="https://img.shields.io/badge/Tests-264%20passed-2ea44f" alt="264 pytest tests passed" />
   </p>
 
   <p>
@@ -42,10 +42,12 @@
 | **Universal Extraction** | Handles direct links, Google Drive/Docs, Dropbox, OneDrive, GitHub, HuggingFace, Gofile, social media (via `yt-dlp`), HLS/DASH manifests, and SharePoint Stream recordings including view-only DASH manifests (`engine/link_resolver.py`, `engine/sharepoint.py`). |
 | **Video Controls & Trimming** | Choose source resolution, extract audio (MP3/M4A/FLAC), pick subtitles, embed thumbnails/metadata, trim start/end ranges with FFmpeg, remove sponsors (**SponsorBlock**), and optionally generate offline **Whisper AI** `.srt` subtitles (`ui/dialogs/video_format.py`, `engine/whisper_subs.py`). |
 | **Next-Gen Power Tools** | **Smart LinkGrabber**, batch URL patterns (`[001-050]`, `[a-z]`), **Command Palette (`Ctrl+K`)**, **Floating Drop Basket**, RSS/Atom auto-download feeds, optional **Debrid** (Real-Debrid / AllDebrid / TorBox), **Plugin Loader**, content-hash dedup, and optional `N_m3u8DL-RE`, `gallery-dl`, `curl_cffi`, and `bgutil` PO-token hooks. |
-| **Remote API & MCP Server** | Opt-in authenticated **FastAPI REST API & Mobile Web UI** (`127.0.0.1:9910`, Bearer token) plus a stdio **MCP JSON-RPC 2.0 server** for AI agents (`bridge/rest_api.py`, `bridge/mcp_server.py`). |
+| **Remote API, MCP & CLI** | Opt-in authenticated **FastAPI REST API `/api/v1/`** (legacy `/api/*` aliases, rate limiting, explicit localhost CORS, Mobile Web UI), **MCP 2025-03-26 stdio server** (`structuredContent`, `resources/*`, 30+ real state-backed tools), and first-class **`animus.py` CLI** (`bridge/rest_api.py`, `bridge/mcp_server.py`, `bridge/cli.py`). |
+| **Resource Graph, Router & Inspector** | Typed `ResourceGraph` (`discovery/resource_graph.py`), `TransferEngineAdapter` registry (`engine/adapters/`), `IntelligentAcquisitionRouter` (`engine/router.py`), and desktop **Universal Resource Inspector** dialog separating verified vs estimated metadata. |
+| **Workflows, Library & Isolated Plugins** | Declarative SQLite v2 **Workflow Engine** (`engine/workflows.py`), local-first **Resource Library** with SHA-256 duplicate reporting & tags (`engine/library.py`), safe `shell=False` **FFmpeg Media Processor** (`engine/media_processor.py`), and manifest/SHA-256 **subprocess-isolated plugins** (`engine/plugins.py`, `plugins/examples/sample_resolver/`). |
 | **Torrents & Magnets** | Loopback-only `aria2` RPC daemon with dynamic free port selection, per-run secret, and SHA-256 binary verification (`engine/aria2_engine.py`). |
 | **Integrity & Automation** | Streaming SHA-256 / SHA-1 / MD5 verification, Metalink mirror rotation, safe duplicate handling (preserving `.stale`), Zip-Bomb-guarded archive extraction, time-window scheduling, and post-download power actions. |
-| **Browser Companion** | Manifest V3 Chrome/Edge/Brave extension with media sniffer (`chrome.webRequest`), YouTube quick button, authenticated WebSocket v2 bridge (`ws://127.0.0.1:9898-9909`), and Native Messaging auto-launch (`bridge/`, `browser_extension/`). |
+| **Browser Companion 2.0** | Manifest V3 Chrome/Edge/Brave + Firefox (`manifest.firefox.json`) extension with media sniffer (`chrome.webRequest`), right-click `contextMenus`, YouTube quick button, authenticated WebSocket v2 bridge (`ws://127.0.0.1:9898-9909`), and Native Messaging auto-launch (`bridge/`, `browser_extension/`). |
 | **Security & Privacy** | Single canonical SSRF guard (`engine.downloader._validate_url`) blocking private/loopback/link-local/IPv4-mapped/unspecified/multicast targets, `allow_redirects=False` on manual hops, URL/token redaction in logs, and Windows DPAPI-encrypted credential/session stores. |
 | **Localization** | 6 languages: English, Arabic (with RTL layout), French, Spanish, Russian, and Chinese (`ui/translations.py`). |
 
@@ -159,7 +161,7 @@ pyside6_fluent_ui/      Bundled Fluent 2 design token and theme library
 assets/                 Branding emblem, app icon, QSS, and SVG icons
 installer/              Inno Setup script, version_info.txt, legacy launchers
 scripts/                Developer asset generator scripts
-tests/                  242 automated pytest tests (isolated local fixtures)
+tests/                  264 automated pytest tests (isolated local fixtures)
 docs/                   Architecture, audit, security, user/developer guides, diagrams
 ```
 
@@ -167,7 +169,9 @@ docs/                   Architecture, audit, security, user/developer guides, di
 
 Browse the full documentation hub at **[docs/README.md](docs/README.md)**:
 
-- [Architecture Overview](docs/architecture.md) · [Codebase Audit](docs/codebase-audit.md)
+- [Target Architecture](docs/architecture/TARGET_ARCHITECTURE.md) · [Competitive Intelligence](COMPETITIVE_INTELLIGENCE.md) · [ADRs](docs/architecture/ADR/)
+- [Threat Model](docs/security/THREAT_MODEL.md) · [Security Architecture](docs/security/SECURITY_ARCHITECTURE.md) · [Privacy Policy](docs/security/PRIVACY_POLICY.md)
+- [Engineering Roadmap](docs/engineering/ROADMAP.md) · [Implementation Status](docs/engineering/IMPLEMENTATION_STATUS.md) · [Known Limitations](docs/engineering/KNOWN_LIMITATIONS.md)
 - [User Guide](docs/user_guide.md) · [Developer Guide](docs/developer_guide.md)
 - [Security Architecture](docs/security.md) · [Authentication](docs/authentication.md) · [Web Discovery](docs/web_discovery.md)
 - [Reliability Notes (P0)](docs/P0_NOTES.md) · [Troubleshooting](docs/troubleshooting.md)
@@ -177,7 +181,7 @@ Browse the full documentation hub at **[docs/README.md](docs/README.md)**:
 - **Windows-only features:** DPAPI-encrypted stores, Native Messaging registry setup, and `.bat`/Inno Setup packaging target Windows 10/11.
 - **Installer build:** `installer/ANIMUSVAULT.iss` is verified syntactically, but `ISCC.exe` must be installed separately to build `ANIMUSVAULT_Setup.exe`.
 - **Large modules (tracked tech debt):** `ui/gui_fluent.py`, `engine/downloader.py`, and `ui/dialogs/settings.py::__init__` remain candidates for incremental decomposition (see [docs/codebase-audit.md](docs/codebase-audit.md)).
-- **License:** No explicit open-source `LICENSE` file has been added yet. Until the maintainer chooses a license, all rights remain reserved by the repository owner.
+- **License:** No explicit open-source `LICENSE` file has been added yet. See [LICENSE_RECOMMENDATION.md](LICENSE_RECOMMENDATION.md) for the dependency license inventory and options awaiting owner authorization.
 
 ## Contributing & Security
 

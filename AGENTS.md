@@ -3,8 +3,8 @@
 These instructions apply to AI coding agents working in this repository. Use the installed engineering skills in `.agents/skills/` when their triggers match the task.
 
 ## Stack & Entry Points
-- **Runtime:** Windows 10/11 desktop app (Python 3.11+, tested on 3.14) + PySide6 + bundled `pyside6_fluent_ui` + Manifest V3 Chrome/Edge extension (`browser_extension/`).
-- **Entry point:** `main.py` (single-instance lock, logging, theme, `Scheduler`, `MainWindow`).
+- **Runtime:** Windows 10/11 desktop app (Python 3.11+, tested on 3.14) + PySide6 + bundled `pyside6_fluent_ui` + Manifest V3 Chrome/Edge/Firefox extension (`browser_extension/`) + CLI (`animus.py`).
+- **Entry points:** `main.py` (GUI), `animus.py` (CLI), `bridge/mcp_server.py` (MCP 2025-03-26 stdio), `bridge/rest_api.py` (REST API `/api/v1/`).
 - **Packaging:** `ANIMUSVAULT.spec` (PyInstaller) + `installer/ANIMUSVAULT.iss` (Inno Setup 6).
 - **CI:** `.github/workflows/ci.yml` (must stay at repository root).
 
@@ -32,7 +32,7 @@ These instructions apply to AI coding agents working in this repository. Use the
 5. Before finishing, run:
    - Python AST syntax check across tracked `.py` files
    - `node --check` on `browser_extension/*.js` when JS files change
-   - `python -m pytest tests -q --tb=short` (must stay green — currently 242 tests)
+   - `python -m pytest tests -q --tb=short` (must stay green — currently 264 tests)
    - Dependency boundary check confirming 0 lower-layer → `ui/` imports
 6. Report exact commands run and observed results; never claim unrun checks passed.
 

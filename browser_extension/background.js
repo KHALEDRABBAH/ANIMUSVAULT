@@ -605,3 +605,40 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
         updateTabBadge(tabId, 0);
     }
 });
+
+// Browser Integration 2.0: least-privilege context menu for links/media.
+const CONTEXT_MENU_ID = "animusvault-download-selection";
+if (chrome.runtime?.onInstalled && chrome.contextMenus) {
+    chrome.runtime.onInstalled.addListener(() => {
+        chrome.contextMenus.removeAll(() => {
+            chrome.contextMenus.create({
+                id: CONTEXT_MENU_ID,
+                title: "Download with ANIMUSVAULT",
+                contexts: ["link", "video", "audio", "image"],
+            }, () => void chrome.runtime.lastError);
+        });
+    });
+}
+
+if (chrome.contextMenus?.onClicked) {
+    chrome.contextMenus.onClicked.addListener(async (info) => {
+        if (info.menuItemId !== CONTEXT_MENU_ID) return;
+        const targetUrl = info.linkUrl || info.srcUrl || "";
+        if (!isHttpUrl(targetUrl)) {
+            notify("ANIMUSVAULT", "Only HTTP/HTTPS links can be sent from the context menu.", true);
+            return;
+        }
+        try {
+            const settings = await readSettings();
+            const cookies = await cookieHeaderFor(targetUrl);
+            await sendToApp({
+                type: "link",
+                url: targetUrl,
+                headers: cookies ? { Cookie: cookies } : {},
+            }, settings.token);
+            notify("ANIMUSVAULT", "Queued download from context menu.");
+        } catch (error) {
+            notify("ANIMUSVAULT", error.message || "Could not send link to ANIMUSVAULT.", true);
+        }
+    });
+}

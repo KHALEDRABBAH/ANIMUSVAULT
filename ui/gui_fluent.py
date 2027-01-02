@@ -882,6 +882,7 @@ class MainWindow(FluentWorkbenchWindow):
         commands = [
             ("New Batch Download", "Open multi-URL dialog", self._on_add),
             ("Smart LinkGrabber", "Extract & filter links from messy text or [001-050] patterns", self._open_link_grabber),
+            ("Universal Resource Inspector", "Inspect URL metadata, verified vs estimated fields & engine plan", self._open_resource_inspector),
             ("Toggle Floating Drop Basket", "Show/hide always-on-top drag-and-drop widget", self._toggle_drop_basket),
             ("Start All Queued", "Resume or start all queued transfers", lambda: self.mgr.start_all(resume_paused_queue=True)),
             ("Pause All Active", "Pause every running download", self.mgr.pause_all),
@@ -892,6 +893,13 @@ class MainWindow(FluentWorkbenchWindow):
         dlg = CommandPaletteDialog(commands, self)
         if dlg.exec() == QDialog.Accepted:
             dlg.execute_selected()
+
+    def _open_resource_inspector(self, initial_url: str = ""):
+        from ui.dialogs.resource_inspector import ResourceInspectorDialog
+        dlg = ResourceInspectorDialog(initial_url=initial_url, parent=self)
+        if dlg.exec() == QDialog.Accepted and dlg.selected_url:
+            self._resolve_and_add([dlg.selected_url], "best")
+            self.status_bar.update_entry("status", text="Queued inspected resource.")
 
     def _open_link_grabber(self, initial_text: str = ""):
         from ui.dialogs.link_grabber import LinkGrabberDialog

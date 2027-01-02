@@ -136,7 +136,8 @@ def _validate_url(url: str) -> bool:
         return False
 
 
-from engine.transfer_core import BandwidthLimiter, SegmentSpec, TaskState  # re-exported for compatibility
+from engine.transfer_core import AdaptiveConcurrencyController, BandwidthLimiter, SegmentSpec, TaskState
+from engine.state_machine import TransferStateMachine  # re-exported for compatibility
 
 
 
@@ -281,6 +282,12 @@ class DownloadTask:
         self._speed_samples: deque = deque(maxlen=100)
         self._aria2_speed_bps = 0.0
         self._supports_range = False
+        self._etag: str = ""
+        self._last_modified: str = ""
+        self._state_machine = TransferStateMachine(initial=TaskState.IDLE)
+        self.concurrency_controller = AdaptiveConcurrencyController(
+            min_segments=1, max_segments=max(1, int(num_segments or 4)), initial_segments=max(1, int(num_segments or 4))
+        )
         self._retries = 0
         self._refresh_count = 0
         self._refresh_lock = threading.Lock()
@@ -417,6 +424,8 @@ class DownloadTask:
             return
         old = self.state
         self.state = new_state
+        if not self._state_machine.transition(new_state, strict=False):
+            logger.debug("[TASK-%s] Non-standard transition %s -> %s", self.task_id, old.name, new_state.name)
         logger.info("[TASK-%s][%s] %s → %s", self.task_id, self.engine, old.name, new_state.name)
         self.db.update_task_state(self.task_id, new_state.name)
         self.signals.state_changed.emit(self.task_id, new_state)
@@ -817,6 +826,7 @@ class DownloadTask:
             return False
 
         self._supports_range = "bytes" in h.get("accept-ranges", "").lower()
+        self._record_validators(h)
 
         server_fn = self._parse_cd(h.get("content-disposition", ""))
         if server_fn:
@@ -831,6 +841,23 @@ class DownloadTask:
         if hasattr(resp, "close"):
             resp.close()
         return True
+
+    def _record_validators(self, headers) -> None:
+        """Persist strong ETag / Last-Modified validators for safe If-Range resume."""
+        etag = (headers.get("etag") or "").strip()
+        last_mod = (headers.get("last-modified") or "").strip()
+        updates = {}
+        if etag and not etag.startswith("W/"):
+            self._etag = etag
+            updates["etag"] = etag
+        if last_mod:
+            self._last_modified = last_mod
+            updates["last_modified"] = last_mod
+        if updates and hasattr(self.db, "update_task_metadata"):
+            try:
+                self.db.update_task_metadata(self.task_id, updates)
+            except Exception:
+                pass
 
     def _probe_server_lenient(self) -> bool:
         """Like _probe_server but doesn't fail on ambiguous content-type."""
@@ -853,6 +880,7 @@ class DownloadTask:
             return False
 
         self._supports_range = "bytes" in h.get("accept-ranges", "").lower()
+        self._record_validators(h)
 
         server_fn = self._parse_cd(h.get("content-disposition", ""))
         if server_fn:
@@ -867,6 +895,23 @@ class DownloadTask:
         if hasattr(resp, "close"):
             resp.close()
         return True
+
+    def _record_validators(self, headers) -> None:
+        """Persist strong ETag / Last-Modified validators for safe If-Range resume."""
+        etag = (headers.get("etag") or "").strip()
+        last_mod = (headers.get("last-modified") or "").strip()
+        updates = {}
+        if etag and not etag.startswith("W/"):
+            self._etag = etag
+            updates["etag"] = etag
+        if last_mod:
+            self._last_modified = last_mod
+            updates["last_modified"] = last_mod
+        if updates and hasattr(self.db, "update_task_metadata"):
+            try:
+                self.db.update_task_metadata(self.task_id, updates)
+            except Exception:
+                pass
 
     def _validate_range_response(self, resp, req_start: int, req_end: Optional[int], total_size: int) -> Optional[str]:
         """P0-A: strict validation of a ranged response. Returns an error string or None.
@@ -1334,12 +1379,39 @@ class DownloadTask:
             current_start = start + existing
             if existing > 0:
                 logger.info("[TASK-%s] Segment %d resuming from byte %d.", self.task_id, seg_id, current_start)
+                validator = self._etag or self._last_modified
+                if validator:
+                    headers["If-Range"] = validator
+                else:
+                    headers.pop("If-Range", None)
+            else:
+                headers.pop("If-Range", None)
             headers["Range"] = f"bytes={current_start}-{cur_end}"
 
             request_epoch = self._refresh_epoch
             request_mirror_epoch = self._mirror_epoch
+            seg_t0 = time.monotonic()
+            seg_bytes_this_try = 0
             try:
                 resp = self._http_request_safe("GET", self.url, headers=headers, stream=True)
+                # RFC 9110: server answers 200 OK when If-Range validator no longer matches
+                if existing > 0 and resp.status_code == 200 and headers.get("If-Range"):
+                    logger.warning(
+                        "[TASK-%s] Segment %d remote resource changed (If-Range mismatch -> 200 OK); restarting segment cleanly.",
+                        self.task_id, seg_id,
+                    )
+                    self._record_validators(resp.headers)
+                    resp.close()
+                    try:
+                        os.remove(part_path)
+                    except OSError as e:
+                        self._update_segment_state(seg_id, 'error')
+                        return f"Segment {seg_id} disk error: {e}"
+                    existing = 0
+                    with self._seg_lock:
+                        self._segment_progress[seg_id] = 0
+                    retries += 1
+                    continue
                 if resp.status_code == 416:
                     resp.close()
                     if existing > 0:
@@ -1398,6 +1470,7 @@ class DownloadTask:
                                         chunk = chunk[:needed]
                                     f.write(chunk)
                                     self._segment_progress[seg_id] += len(chunk)
+                                    seg_bytes_this_try += len(chunk)
                                     done_early = self._segment_progress[seg_id] >= cur_expected
                                 self._speed_samples.append((time.monotonic(), len(chunk)))
                                 self._update_total_progress()
@@ -1419,11 +1492,16 @@ class DownloadTask:
                 if actual != final_expected:
                     self._update_segment_state(seg_id, 'error')
                     return f"Segment {seg_id} downloaded {actual:,} bytes (expected {final_expected:,})."
+                self.concurrency_controller.record_success(seg_bytes_this_try, max(0.001, time.monotonic() - seg_t0))
                 self._update_segment_state(seg_id, 'done')
                 return None  # Success
 
             except requests.exceptions.HTTPError as exc:
                 status = getattr(exc.response, 'status_code', 0)
+                if status in (429, 503):
+                    self.concurrency_controller.record_throttle(status)
+                else:
+                    self.concurrency_controller.record_error()
                 # P0-D: expired signed link — refresh and retry without consuming a retry
                 if self._likely_expired_url(exc):
                     if self._try_refresh_url(since_epoch=request_epoch):
@@ -1445,6 +1523,7 @@ class DownloadTask:
                                self.task_id, seg_id, status, redact_text_urls(str(exc)))
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
                     requests.exceptions.ChunkedEncodingError) as exc:
+                self.concurrency_controller.record_error()
                 logger.warning("[TASK-%s] Segment %d network error: %s",
                                self.task_id, seg_id, redact_text_urls(str(exc)))
 
@@ -2038,6 +2117,14 @@ class DownloadTask:
             if dup:
                 logger.info("[TASK-%s] Content matches existing file: %s", self.task_id, os.path.basename(dup))
                 self.db.update_task_metadata(self.task_id, {"duplicate_of": os.path.basename(dup)})
+        except Exception:
+            pass
+        # Register completed file in local ResourceLibrary (non-destructive)
+        try:
+            from engine.library import ResourceLibrary
+            ResourceLibrary(self.db).index_file(
+                fp, source_url=self.original_url or self.url, task_id=self.task_id, compute_hash=False
+            )
         except Exception:
             pass
         # H6: Flag if this is a dangerous file extension

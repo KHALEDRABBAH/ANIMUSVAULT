@@ -34,6 +34,18 @@ class Confidence(str, Enum):
     LOW = "low"            # file extension only
     NONE = "none"
 
+    @property
+    def rank(self) -> int:
+        return _CONFIDENCE_RANK[self]
+
+
+_CONFIDENCE_RANK = {
+    Confidence.NONE: 0,
+    Confidence.LOW: 1,
+    Confidence.MEDIUM: 2,
+    Confidence.HIGH: 3,
+}
+
 
 @dataclass
 class DiscoveredResource:
@@ -56,9 +68,10 @@ class DiscoveredResource:
             self.size = other.size
         if not self.mime_type and other.mime_type:
             self.mime_type = other.mime_type
-            self.kind = other.kind
-            self.confidence = other.confidence
-        if self.confidence.value < other.confidence.value:
+            if other.confidence.rank >= self.confidence.rank:
+                self.kind = other.kind
+                self.confidence = other.confidence
+        if self.confidence.rank < other.confidence.rank:
             self.kind = other.kind
             self.confidence = other.confidence
         if other.discovery_method and other.discovery_method not in self.discovery_method:
