@@ -54,7 +54,7 @@ jobs:
 
       - name: Check browser extension manifest & scripts
         run: |
-          python -c "import json; json.load(open('browser_extension/manifest.json', encoding='utf-8')); print('manifest OK')"
+          python -c "import json; json.load(open('browser_extension/manifest.json', encoding='utf-8')); json.load(open('browser_extension/manifest.firefox.json', encoding='utf-8')); print('manifests OK')"
           node --check browser_extension/background.js
           node --check browser_extension/popup.js
           node --check browser_extension/media_sniffer.js
@@ -88,6 +88,9 @@ jobs:
               sys.exit(1)
           print('Architecture boundaries OK (0 violations)')
           "
+
+      - name: CLI capabilities smoke check
+        run: python animus.py --json capabilities
 
       - name: Run pytest suite
         run: python -m pytest tests -q --tb=short
